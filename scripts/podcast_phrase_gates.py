@@ -26,11 +26,17 @@ COUNTDOWN_NUMBER_WORDS: tuple[str, ...] = (
 )
 
 EMBEDDED_DEFAULTS: dict[str, Any] = {
-    "start_trigger_phrase": "I solemnly swear I'm up to no good",
+    "start_trigger_phrase": "Computer, Begin Program",
+    "start_alternate_phrases": [
+        "I solemnly swear I'm up to no good",
+        "Computer, Start Program",
+        "Computer, Launch Program",
+    ],
     "start_countdown_tokens": ["five", "four", "three", "two"],
     "start_countdown_suffix_tokens": ["one", "zero"],
     "start_countdown_allow_in": True,
     "end_phrases": [
+        "Computer, End Program.",
         "Mischief Managed",
         "Be excellent to each other and party on dudes",
     ],
@@ -57,6 +63,7 @@ EMBEDDED_DEFAULTS: dict[str, Any] = {
 
 _STATE_OVERRIDE_KEYS = (
     "start_trigger_phrase",
+    "start_alternate_phrases",
     "start_countdown_tokens",
     "start_countdown_suffix_tokens",
     "start_countdown_allow_in",
@@ -176,6 +183,36 @@ def start_trigger_phrase_from_gates(gates: dict[str, Any]) -> str:
     return legacy
 
 
+def start_alternate_phrases_from_gates(gates: dict[str, Any]) -> list[str]:
+    """Return alternate start triggers, excluding the standard trigger."""
+    raw = gates.get("start_alternate_phrases") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    primary = start_trigger_phrase_from_gates(gates).casefold()
+    phrases: list[str] = []
+    seen = {primary} if primary else set()
+    for item in raw:
+        phrase = str(item).strip()
+        if not phrase:
+            continue
+        key = phrase.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        phrases.append(phrase)
+    return phrases
+
+
+def start_phrases_from_gates(gates: dict[str, Any]) -> list[str]:
+    """Standard start trigger first, then alternates."""
+    phrases: list[str] = []
+    primary = start_trigger_phrase_from_gates(gates)
+    if primary:
+        phrases.append(primary)
+    phrases.extend(start_alternate_phrases_from_gates(gates))
+    return phrases
+
+
 def start_countdown_allow_in_from_gates(gates: dict[str, Any]) -> bool:
     value = gates.get("start_countdown_allow_in")
     if value is None:
@@ -285,6 +322,17 @@ def _normalize_gates(raw: dict[str, Any]) -> dict[str, Any]:
     if trigger:
         out["start_trigger_phrase"] = trigger
 
+    alternates: list[str] = []
+    raw_alternates = raw.get("start_alternate_phrases")
+    if isinstance(raw_alternates, list) and any(str(p).strip() for p in raw_alternates):
+        alternates.extend(str(p).strip() for p in raw_alternates if str(p).strip())
+    elif out.get("start_alternate_phrases"):
+        alternates.extend(
+            str(p).strip() for p in out["start_alternate_phrases"] if str(p).strip()
+        )
+    if alternates:
+        out["start_alternate_phrases"] = alternates
+
     # Legacy combined start_phrase for callers that still read it.
     out["start_phrase"] = format_start_phrase_display(out)
 
@@ -378,6 +426,8 @@ def podcast_phrase_cli_args(state: dict | None = None) -> list[str]:
         out.extend(["--start-trigger-phrase", trigger])
         if gates.get("start_preroll_sec") is not None:
             out.extend(["--start-preroll-sec", str(gates["start_preroll_sec"])])
+    for phrase in start_alternate_phrases_from_gates(gates):
+        out.extend(["--start-alternate-phrase", phrase])
 
     countdown = start_countdown_tokens_from_gates(gates)
     if countdown:
@@ -422,11 +472,18 @@ def apply_namespace_phrase_defaults(args: Any) -> Any:
     Explicit CLI values on ``args`` win over the file.
     """
     gates = load_phrase_gates()
-    if getattr(args, "start_trigger_phrase", None) in (None, ""):
-        if getattr(args, "start_phrase", None) not in (None, ""):
+    explicit_trigger = getattr(args, "start_trigger_phrase", None) not in (None, "")
+    explicit_legacy = getattr(args, "start_phrase", None) not in (None, "")
+    if not explicit_trigger:
+        if explicit_legacy:
             args.start_trigger_phrase = str(args.start_phrase)
         else:
             args.start_trigger_phrase = start_trigger_phrase_from_gates(gates) or None
+    if getattr(args, "start_alternate_phrase", None) is None:
+        if explicit_trigger or explicit_legacy:
+            args.start_alternate_phrase = []
+        else:
+            args.start_alternate_phrase = start_alternate_phrases_from_gates(gates)
     if getattr(args, "start_phrase_countdown", None) is None:
         tokens = start_countdown_tokens_from_gates(gates)
         args.start_phrase_countdown = list(tokens) if tokens else []

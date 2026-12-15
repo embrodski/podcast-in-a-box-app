@@ -18,7 +18,9 @@ from generate_full_dsl import (
     _apply_end_phrase,
     _apply_start_phrase,
     _apply_start_phrase_countdown,
+    _find_earliest_start_trigger_span,
     _find_latest_end_phrase_match,
+    _flatten_match_words,
     _find_wide_spans,
     _intended_camera,
     _row_segment_line,
@@ -730,6 +732,46 @@ class StartEndPhraseTests(unittest.TestCase):
         self.assertIsNotNone(latest)
         phrase, _match_i = latest or ("", -1)
         self.assertEqual(phrase, "Hut of brown, now stand up.")
+
+    def test_earliest_start_phrase_wins_among_alternates(self) -> None:
+        rows = [
+            Row(
+                idx=0,
+                start=0.0,
+                end=8.0,
+                text="Computer, Start Program. Hello there. Computer, Begin Program. Welcome.",
+                speaker_id=0,
+                speaker_name="Host",
+                words=_words(
+                    ("Computer,", 0.2, 0.6),
+                    ("Start", 0.7, 1.0),
+                    ("Program.", 1.1, 1.5),
+                    ("Hello", 2.0, 2.3),
+                    ("there.", 2.4, 2.8),
+                    ("Computer,", 4.0, 4.3),
+                    ("Begin", 4.4, 4.7),
+                    ("Program", 4.8, 5.2),
+                    ("Welcome", 6.0, 6.4),
+                ),
+            ),
+        ]
+        flat = _flatten_match_words(rows)
+        match = _find_earliest_start_trigger_span(
+            flat,
+            [
+                "Computer, Begin Program",
+                "I solemnly swear I'm up to no good",
+                "Computer, Start Program",
+                "Computer, Launch Program",
+            ],
+            countdown_tokens=["five", "four", "three", "two"],
+            countdown_suffix_tokens=["one", "zero"],
+            allow_in=True,
+        )
+        self.assertIsNotNone(match)
+        phrase, _start_i, end_i = match or ("", -1, -1)
+        self.assertEqual(phrase, "Computer, Start Program")
+        self.assertEqual(flat[end_i].token, "hello")
 
     def test_missing_start_phrase_errors(self) -> None:
         with self.assertRaises(ValueError):

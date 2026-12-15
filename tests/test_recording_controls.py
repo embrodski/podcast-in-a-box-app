@@ -21,6 +21,7 @@ class RecordingControlsHtmlTests(unittest.TestCase):
             end_phrases_from_gates,
             load_phrase_gates,
             pause_phrases_from_gates,
+            start_alternate_phrases_from_gates,
             start_trigger_phrase_from_gates,
             unpause_phrases_from_gates,
         )
@@ -35,6 +36,8 @@ class RecordingControlsHtmlTests(unittest.TestCase):
         self.assertEqual(html_text, recording_instructions())
         self.assertIn("text-align:center", html_text)
         self.assertIn("Program is running.", html_text)
+        self.assertEqual(start, "Computer, Begin Program")
+        self.assertEqual(end_phrases[0], "Computer, End Program.")
         self.assertIn("Start Phrase is", html_text)
         self.assertIn(html.escape(start), html_text)
         self.assertIn("#4ade80", html_text)
@@ -59,6 +62,8 @@ class RecordingControlsHtmlTests(unittest.TestCase):
             self.assertNotIn(html.escape(extra), html_text)
         for extra in end_phrases[1:]:
             self.assertNotIn(html.escape(extra), html_text)
+        for extra in start_alternate_phrases_from_gates(gates):
+            self.assertNotIn(html.escape(extra), html_text)
 
     def test_warmup_phrases_include_intro_and_go_stop_lines(self) -> None:
         ensure_scripts_path()
@@ -66,6 +71,7 @@ class RecordingControlsHtmlTests(unittest.TestCase):
             end_phrases_from_gates,
             load_phrase_gates,
             pause_phrases_from_gates,
+            start_alternate_phrases_from_gates,
             start_trigger_phrase_from_gates,
             unpause_phrases_from_gates,
         )
@@ -85,8 +91,12 @@ class RecordingControlsHtmlTests(unittest.TestCase):
         self.assertIn(html.escape(pause), html_text)
         self.assertIn("Resume Phrase is", html_text)
         self.assertIn(html.escape(resume), html_text)
+        self.assertEqual(start, "Computer, Begin Program")
+        self.assertEqual(end, "Computer, End Program.")
         self.assertIn("End Phrase is", html_text)
         self.assertIn(html.escape(end), html_text)
+        for extra in start_alternate_phrases_from_gates(gates):
+            self.assertNotIn(html.escape(extra), html_text)
         self.assertNotIn("Program is running.", html_text)
         self.assertNotIn("When you are done, press Stop.", html_text)
 

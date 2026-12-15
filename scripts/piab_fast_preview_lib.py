@@ -628,15 +628,15 @@ def find_start_phrase_time_sec(
         sys.path.insert(0, root)
 
     from generate_full_dsl import (
-        _find_countdown_start_span,
+        _find_earliest_start_trigger_span,
         _flatten_match_words,
-        _tokenize_phrase,
     )
     from podcast_phrase_gates import (
         load_phrase_gates,
+        start_countdown_allow_in_from_gates,
         start_countdown_suffix_from_gates,
         start_countdown_tokens_from_gates,
-        start_trigger_phrase_from_gates,
+        start_phrases_from_gates,
     )
 
     rows_raw = _load_simplified_rows(simplified_json)
@@ -674,38 +674,23 @@ def find_start_phrase_time_sec(
         return None
 
     gates = load_phrase_gates(state_overrides=state or {})
-    trigger = start_trigger_phrase_from_gates(gates)
+    phrases = start_phrases_from_gates(gates)
+    if not phrases:
+        return None
+
     countdown = start_countdown_tokens_from_gates(gates)
     suffix = start_countdown_suffix_from_gates(gates)
-    if not trigger:
+    match = _find_earliest_start_trigger_span(
+        flat,
+        phrases,
+        countdown_tokens=countdown or None,
+        countdown_suffix_tokens=list(suffix) if suffix else None,
+        allow_in=start_countdown_allow_in_from_gates(gates),
+    )
+    if match is None:
         return None
 
-    trigger_tokens = _tokenize_phrase(trigger)
-    if not trigger_tokens:
-        return None
-
-    if countdown:
-        from generate_full_dsl import _build_countdown_optional_tail
-
-        optional_tail = _build_countdown_optional_tail(list(countdown), allow_in=True)
-        span = _find_countdown_start_span(
-            flat,
-            prefix_tokens=trigger_tokens,
-            optional_tail_tokens=optional_tail,
-            suffix_tokens=list(suffix or []),
-        )
-    else:
-        span = None
-        for i in range(len(flat)):
-            window = [flat[j].token for j in range(i, min(i + len(trigger_tokens), len(flat)))]
-            if window == trigger_tokens:
-                span = (i, i + len(trigger_tokens))
-                break
-
-    if span is None:
-        return None
-
-    match_start, _match_end = span
+    _phrase, match_start, _match_end = match
     return float(flat[match_start].start)
 
 

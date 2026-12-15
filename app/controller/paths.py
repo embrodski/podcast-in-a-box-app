@@ -16,7 +16,7 @@ DEFAULT_SCAN_ROOT = Path(r"E:\PodcastRoom")
 DEFAULT_APP_HOME = DEFAULT_SCAN_ROOT / "PodcastInABox"
 DEFAULT_WORK_ROOT = DEFAULT_APP_HOME / "Sessions"
 DEFAULT_VMIX_PRESET_DIRS = (DEFAULT_SCAN_ROOT / "vMix Configs",)
-DEFAULT_VMIX_PRESET_NAME = "4 Cameras - 4 Mics - 4K.vmix"
+DEFAULT_VMIX_PRESET_NAME = "DEFAULT -4K -4 Cameras -4 Mics -no monitor.vmix"
 APP_LOCK_PATH = DEFAULT_WORK_ROOT / ".piab-app.lock"
 PROCESS_LOG_FILENAME = "piab-process-log.json"
 PROCESS_LOG_PATH = DEFAULT_WORK_ROOT / PROCESS_LOG_FILENAME
@@ -75,6 +75,11 @@ def ensure_scripts_path() -> Path:
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
     return SCRIPTS_DIR
+
+
+def expected_vmix_preset_path() -> Path:
+    """Canonical PIAB preset path, whether or not the file is on disk."""
+    return DEFAULT_VMIX_PRESET_DIRS[0] / DEFAULT_VMIX_PRESET_NAME
 
 
 def find_vmix_preset() -> Path | None:

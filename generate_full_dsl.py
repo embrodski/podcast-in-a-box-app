@@ -245,8 +245,21 @@ def parse_args() -> argparse.Namespace:
             "The first cut begins at the quietest point in the "
             "--start-preroll-sec window before the first word after "
             "the trigger (or after the countdown when spoken), falling back "
-            "to that static offset if the search fails. Default from "
-            "podcast-phrase-gates.json; if absent, start trimming is skipped."
+            "to that static offset if the search fails. When "
+            "--start-alternate-phrase is also set, the earliest match wins. "
+            "Default from podcast-phrase-gates.json; if absent, start trimming "
+            "is skipped."
+        ),
+    )
+    parser.add_argument(
+        "--start-alternate-phrase",
+        action="append",
+        default=None,
+        help=(
+            "Additional start trigger (repeatable). The earliest match among "
+            "the standard trigger and these alternates wins, using the same "
+            "countdown rules. Defaults come from podcast-phrase-gates.json "
+            "when the start trigger is also defaulted."
         ),
     )
     parser.add_argument(
@@ -590,6 +603,70 @@ def _find_countdown_start_span(
             continue
         return (i, pos)
     return None
+
+
+def _start_phrase_span_on_flat(
+    flat: List[FlatWord],
+    phrase: str,
+    *,
+    countdown_tokens: List[str] | None = None,
+    countdown_suffix_tokens: List[str] | None = None,
+    allow_in: bool = True,
+) -> tuple[int, int] | None:
+    """Return (match_start, next_word_index) for one start phrase, if present."""
+    try:
+        trigger_tokens = _tokenize_phrase(phrase)
+    except ValueError:
+        return None
+    if countdown_tokens:
+        optional_tail = _build_countdown_optional_tail(
+            list(countdown_tokens),
+            allow_in=allow_in,
+        )
+        return _find_countdown_start_span(
+            flat,
+            prefix_tokens=trigger_tokens,
+            optional_tail_tokens=optional_tail,
+            suffix_tokens=list(countdown_suffix_tokens or []),
+        )
+    try:
+        match_i = _find_phrase_start_index(flat, trigger_tokens)
+    except ValueError:
+        return None
+    return (match_i, match_i + len(trigger_tokens))
+
+
+def _find_earliest_start_trigger_span(
+    flat: List[FlatWord],
+    phrases: List[str],
+    *,
+    countdown_tokens: List[str] | None = None,
+    countdown_suffix_tokens: List[str] | None = None,
+    allow_in: bool = True,
+) -> tuple[str, int, int] | None:
+    """Return (phrase, match_start, next_word_index) for the earliest start."""
+    if not flat:
+        return None
+    best: tuple[str, int, int] | None = None
+    for phrase in phrases:
+        text = str(phrase).strip()
+        if not text:
+            continue
+        span = _start_phrase_span_on_flat(
+            flat,
+            text,
+            countdown_tokens=countdown_tokens,
+            countdown_suffix_tokens=countdown_suffix_tokens,
+            allow_in=allow_in,
+        )
+        if span is None:
+            continue
+        start_i, end_i = span
+        if best is None or start_i < best[1] or (
+            start_i == best[1] and (end_i - start_i) > (best[2] - best[1])
+        ):
+            best = (text, start_i, end_i)
+    return best
 
 
 def _start_trigger_exists(
@@ -1913,21 +1990,29 @@ def _main_impl() -> int:
     gate_quietest = _resolve_quietest_fn(None, gate_audio)
 
     trigger_phrase = args.start_trigger_phrase or args.start_phrase
-    if trigger_phrase:
+    start_phrases: List[str] = []
+    if trigger_phrase and str(trigger_phrase).strip():
+        start_phrases.append(str(trigger_phrase).strip())
+    for phrase in _cli_phrase_list(getattr(args, "start_alternate_phrase", None)):
+        if phrase not in start_phrases:
+            start_phrases.append(phrase)
+    if start_phrases:
         countdown_tokens = list(args.start_phrase_countdown or [])
         countdown_suffix = list(args.start_phrase_countdown_suffix or [])
         allow_in = not bool(getattr(args, "no_start_countdown_in", False))
-        if _start_trigger_exists(
-            full_rows,
-            str(trigger_phrase),
+        earliest = _find_earliest_start_trigger_span(
+            _flatten_match_words(full_rows),
+            start_phrases,
             countdown_tokens=countdown_tokens or None,
             countdown_suffix_tokens=countdown_suffix,
             allow_in=allow_in,
-        ):
+        )
+        if earliest is not None:
+            matched_trigger = earliest[0]
             if countdown_tokens:
                 start_cut = _apply_start_trigger_with_countdown(
                     rows,
-                    str(trigger_phrase),
+                    matched_trigger,
                     countdown_tokens=countdown_tokens,
                     countdown_suffix_tokens=countdown_suffix,
                     allow_in=allow_in,
@@ -1937,7 +2022,7 @@ def _main_impl() -> int:
             else:
                 start_cut = _apply_start_phrase(
                     rows,
-                    str(trigger_phrase),
+                    matched_trigger,
                     preroll_sec=float(args.start_preroll_sec),
                     quietest_fn=gate_quietest,
                 )
@@ -1945,8 +2030,9 @@ def _main_impl() -> int:
             first_slice_start = start_cut.first_slice_start
             content_start_abs = start_cut.content_start_abs
         else:
+            shown = " | ".join(start_phrases)
             phrase_notes.append(
-                f"Start trigger not found ({trigger_phrase!r}); using full transcript start."
+                f"Start trigger not found ({shown!r}); using full transcript start."
             )
 
     if args.end_phrase:

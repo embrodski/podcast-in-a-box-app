@@ -93,6 +93,7 @@ class PiabController:
         queue_path = self.work_root / JOB_QUEUE_FILENAME
         self.job_queue = job_queue or JobQueueStore(queue_path)
         self._recording_job_id: str | None = None
+        self._manual_vmix_preset = False
 
     def acquire_app_lock(self, *, force: bool = False) -> tuple[bool, str]:
         return self.lock.acquire(force=force)
@@ -378,7 +379,21 @@ class PiabController:
 
         return ensure_vmix_running()
 
+    def allow_manual_vmix_preset(self) -> None:
+        """This recording will use a preset the user loaded in vMix."""
+        self._manual_vmix_preset = True
+
     def open_vmix_preset_step(self):
+        from app.controller.paths import find_vmix_preset
+
+        if self._manual_vmix_preset and find_vmix_preset() is None:
+            ensure_scripts_path()
+            from piab_open_vmix_preset import VmixPresetResult
+
+            return VmixPresetResult(
+                status="skipped",
+                message="Using a preset loaded manually in vMix.",
+            )
         ensure_scripts_path()
         from piab_open_vmix_preset import open_vmix_preset
 
@@ -415,13 +430,15 @@ class PiabController:
         if self.lock.is_recording_active() or self._recording_job_id:
             return False, "A recording session is already active."
         report = self.run_preflight()
-        if not report.ok_for_recording:
-            failed = [
-                c.message
-                for c in report.checks
-                if c.status == "fail" and "recording" in c.blocks
-            ]
-            return False, failed[0] if failed else "Recording prerequisites not met."
+        failed = [
+            c.message
+            for c in report.checks
+            if c.status == "fail"
+            and "recording" in c.blocks
+            and not (self._manual_vmix_preset and c.id == "vmix_preset")
+        ]
+        if failed:
+            return False, failed[0]
         return True, ""
 
     def begin_recording(self, *, already_recording_action: str | None = None) -> Job:

@@ -27,6 +27,7 @@ class SessionContext:
     failure_aborted: bool = False
     clean_return_screen: str | None = None
     skip_vmix_auto_advance: bool = False
+    manual_vmix_preset: bool = False
 
     def reset(self, *, entry_path: str) -> None:
         self.entry_path = entry_path
@@ -46,3 +47,4 @@ class SessionContext:
         self.failure_aborted = False
         self.clean_return_screen = None
         self.skip_vmix_auto_advance = False
+        self.manual_vmix_preset = False

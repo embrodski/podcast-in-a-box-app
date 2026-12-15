@@ -221,6 +221,65 @@ class SessionNameTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
+    def test_default_vmix_preset_name(self) -> None:
+        from app.controller.paths import DEFAULT_VMIX_PRESET_NAME
+
+        self.assertEqual(
+            DEFAULT_VMIX_PRESET_NAME,
+            "DEFAULT -4K -4 Cameras -4 Mics -no monitor.vmix",
+        )
+
+    def test_missing_vmix_preset_names_expected_file(self) -> None:
+        from app.controller.paths import expected_vmix_preset_path
+        from app.controller.preflight import check_vmix_preset
+
+        with patch("app.controller.preflight.find_vmix_preset", return_value=None):
+            check = check_vmix_preset()
+        expected = expected_vmix_preset_path()
+        self.assertEqual(check.status, "warn")
+        self.assertEqual(check.blocks, ())
+        self.assertIn(str(expected), check.message)
+        self.assertIn("DEFAULT -4K -4 Cameras -4 Mics -no monitor.vmix", check.message)
+        self.assertNotIn("4 Cameras - 4 Mics - 4K.vmix", check.message)
+
+    def test_missing_vmix_preset_does_not_block_app(self) -> None:
+        from app.controller.preflight import should_prompt_manual_vmix_preset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("app.controller.preflight.find_vmix_preset", return_value=None):
+                report = run_preflight(
+                    scan_root=Path(tmp),
+                    deps={
+                        "disk_usage": lambda _path: (100, 0, 50 * 1024**3),
+                        "which": lambda name: f"C:/bin/{name}.exe",
+                        "is_vmix_running": lambda: False,
+                        "read_elevenlabs_key": lambda: "key",
+                        "env": {
+                            "HARNESS_SMTP_USER": "a",
+                            "HARNESS_SMTP_PASSWORD": "b",
+                            "FRAMEIO_ACCOUNT_ID": "1",
+                            "FRAMEIO_PROJECT_ID": "2",
+                            "FRAMEIO_UPLOAD_FOLDER_ID": "3",
+                        },
+                    },
+                )
+        preset = next(check for check in report.checks if check.id == "vmix_preset")
+        self.assertEqual(preset.status, "warn")
+        self.assertTrue(report.ok_for_recording)
+        self.assertTrue(report.ok_for_autocut)
+        self.assertTrue(
+            should_prompt_manual_vmix_preset("record", preset_found=False)
+        )
+        self.assertFalse(
+            should_prompt_manual_vmix_preset("already_recorded", preset_found=False)
+        )
+        self.assertFalse(
+            should_prompt_manual_vmix_preset("resume", preset_found=False)
+        )
+        self.assertFalse(
+            should_prompt_manual_vmix_preset("record", preset_found=True)
+        )
+
     def test_mocked_preflight_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             preset = Path(tmp) / "preset.vmix"
@@ -272,6 +331,69 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(vmix.status, "ok")
         self.assertEqual(api.status, "ok")
         self.assertTrue(report.ok_for_recording)
+
+
+class ManualVmixPresetTests(unittest.TestCase):
+    def _controller(self, root: Path) -> PiabController:
+        return PiabController(
+            scan_root=root,
+            work_root=root / "work",
+            lock=AppLock(root / "lock.json"),
+        )
+
+    def test_manual_override_skips_open_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            controller.allow_manual_vmix_preset()
+            with (
+                patch("app.controller.paths.find_vmix_preset", return_value=None),
+                patch("piab_open_vmix_preset.open_vmix_preset") as opener,
+            ):
+                result = controller.open_vmix_preset_step()
+        opener.assert_not_called()
+        self.assertEqual(result.status, "skipped")
+        self.assertTrue(result.ok)
+        self.assertNotIn("OpenPreset", result.message)
+
+    def test_preset_failure_blocks_until_manual_override(self) -> None:
+        from app.controller.types import PreflightCheck, PreflightReport
+
+        report = PreflightReport(
+            checks=[
+                PreflightCheck(
+                    "vmix_preset",
+                    "fail",
+                    "vMix preset was not found",
+                    ("recording",),
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            with patch.object(controller, "run_preflight", return_value=report):
+                blocked, message = controller.can_start_recording()
+                controller.allow_manual_vmix_preset()
+                allowed, allowed_message = controller.can_start_recording()
+        self.assertFalse(blocked)
+        self.assertIn("vMix preset was not found", message)
+        self.assertTrue(allowed, allowed_message)
+
+    def test_other_recording_failures_still_block_after_override(self) -> None:
+        from app.controller.types import PreflightCheck, PreflightReport
+
+        report = PreflightReport(
+            checks=[
+                PreflightCheck("vmix_preset", "fail", "missing preset", ("recording",)),
+                PreflightCheck("storage", "fail", "disk full", ("recording",)),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = self._controller(Path(tmp))
+            controller.allow_manual_vmix_preset()
+            with patch.object(controller, "run_preflight", return_value=report):
+                ok, message = controller.can_start_recording()
+        self.assertFalse(ok)
+        self.assertIn("disk full", message)
 
 
 class AppLockTests(unittest.TestCase):

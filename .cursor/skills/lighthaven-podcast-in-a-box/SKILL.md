@@ -111,7 +111,7 @@ Use `--skip-vmix` only for automation/CI.
 
 ### Step 0b — Open the PIAB vMix preset
 
-After vMix is running, load **`4 Cameras - 4 Mics - 4K.vmix`** from `E:\PodcastRoom\vMix Configs\`:
+After vMix is running, load **`DEFAULT -4K -4 Cameras -4 Mics -no monitor.vmix`** from `E:\PodcastRoom\vMix Configs\`:
 
 ```powershell
 python scripts/piab_open_vmix_preset.py
@@ -121,7 +121,7 @@ python scripts/piab_open_vmix_preset.py
 
 Behavior:
 
-1. Find `4 Cameras - 4 Mics - 4K.vmix` under `E:\PodcastRoom\vMix Configs\`.
+1. Find `DEFAULT -4K -4 Cameras -4 Mics -no monitor.vmix` under `E:\PodcastRoom\vMix Configs\`.
 2. If that preset is already loaded, continue immediately.
 3. Otherwise print **`Opening vMix preset: …`** and call the vMix HTTP API (`OpenPreset`) on `http://127.0.0.1:8088/api/`.
 4. Wait until vMix reports the preset path in its API XML.
@@ -363,8 +363,8 @@ Does: conversation-sync → copy Combined→Clean (**DeRoom placeholder**) → v
 Optional phrase gates live in **`podcast-phrase-gates.json`** at the repo root (created automatically with walk-in defaults). Start/end/pause are **always attempted**; if a phrase is missing from the transcript, that gate is skipped. Override the file with `piab_set_phrase_gates.py` or per-episode fields on `podcast-in-a-box.json`.
 
 Default gates (editable in `podcast-phrase-gates.json`):
-- **Start:** `I solemnly swear I'm up to no good, in five four three two` / preroll 1.0s — `in` before the countdown is optional; countdown numbers may be skipped; optional trailing `one` / `zero` are removed when spoken; skipped if not in transcript
-- **End:** `Mischief Managed` (alternate: `Be excellent to each other and party on dudes`) / postroll 1.0s — latest match among end phrases wins; skipped if none match
+- **Start:** `Computer, Begin Program` (alternates: `I solemnly swear I'm up to no good`; `Computer, Start Program`; `Computer, Launch Program`) / preroll 1.0s — earliest match among start phrases wins; optional countdown `in five four three two` may follow (`in` optional; numbers may be skipped; trailing `one` / `zero` removed when spoken); skipped if none match
+- **End:** `Computer, End Program.` (alternates: `Mischief Managed`; `Be excellent to each other and party on dudes`) / postroll 1.0s — latest match among end phrases wins; skipped if none match
 - **Pause:** `Computer Freeze Program.` (alternate: `Computer Pause Program`)
 - **Unpause:** `Computer Resume Program` / `Computer Unfreeze Program`
 - **Abort:** `Emergency override - Eject the warp core`

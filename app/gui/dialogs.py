@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from PySide6.QtWidgets import QMessageBox, QWidget
@@ -101,6 +102,57 @@ def confirm_action(parent: QWidget, *, title: str, text: str, detail: str = "") 
     box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
     box.setDefaultButton(QMessageBox.No)
     return box.exec() == QMessageBox.Yes
+
+
+def missing_vmix_preset_notice(
+    parent: QWidget | None,
+    preset_path: Path,
+) -> QMessageBox:
+    """Launch notice when the PIAB preset file is not on disk. Continue only."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Information)
+    box.setWindowTitle("vMix preset not found")
+    box.setText(f"The vMix preset was not found:\n{preset_path}")
+    box.setInformativeText(
+        "You will be asked to supply a preset manually before recording begins."
+    )
+    continue_btn = box.addButton("Continue", QMessageBox.AcceptRole)
+    box.setDefaultButton(continue_btn)
+    return box
+
+
+def inform_missing_vmix_preset(parent: QWidget | None, preset_path: Path) -> None:
+    """Show the launch notice. Continue dismisses it and does not quit."""
+    missing_vmix_preset_notice(parent, preset_path).exec()
+
+
+def manual_vmix_preset_prompt(
+    parent: QWidget | None,
+    preset_path: Path,
+) -> QMessageBox:
+    """New-recording choice: load a preset in vMix, or go back for help."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Question)
+    box.setWindowTitle("vMix preset not found")
+    box.setText(f"The vMix preset was not found:\n{preset_path}")
+    box.setInformativeText(
+        "If you are comfortable loading your own preset in vMix, "
+        "manually load one now and click Continue. "
+        "Otherwise click Back and get assistance."
+    )
+    back_btn = box.addButton("Back", QMessageBox.RejectRole)
+    continue_btn = box.addButton("Continue", QMessageBox.AcceptRole)
+    box.setDefaultButton(continue_btn)
+    box.setEscapeButton(back_btn)
+    return box
+
+
+def confirm_manual_vmix_preset(parent: QWidget | None, preset_path: Path) -> bool:
+    """True when the user will load a preset and continue. False goes back."""
+    box = manual_vmix_preset_prompt(parent, preset_path)
+    box.exec()
+    clicked = box.clickedButton()
+    return clicked is not None and clicked.text() == "Continue"
 
 
 def choose_existing_session_action(

@@ -44,6 +44,7 @@ def main() -> int:
                 "unpause_phrases",
                 "pause_phrases",
                 "end_phrases",
+                "start_alternate_phrases",
                 "start_countdown_tokens",
                 "start_countdown_suffix_tokens",
                 "start_phrase_countdown_tokens",

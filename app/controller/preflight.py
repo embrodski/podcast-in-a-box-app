@@ -13,6 +13,7 @@ from app.controller.paths import (
     MIN_DISK_BYTES_FAIL,
     MIN_DISK_BYTES_WARN,
     ensure_scripts_path,
+    expected_vmix_preset_path,
     find_vmix_preset,
 )
 from app.controller.types import PreflightCheck, PreflightReport
@@ -104,12 +105,19 @@ def check_vmix_preset(*, preset_path: Path | None = None) -> PreflightCheck:
     path = preset_path if preset_path is not None else find_vmix_preset()
     if path is not None and path.is_file():
         return PreflightCheck("vmix_preset", "ok", f"Preset found: {path}")
+    # A missing file is a warning, not a hard stop. Launch tells the user,
+    # and a new recording asks them to load a preset before continuing.
+    expected = expected_vmix_preset_path()
     return PreflightCheck(
         "vmix_preset",
-        "fail",
-        f"PIAB vMix preset not found under {DEFAULT_SCAN_ROOT / 'vMix Configs'}.",
-        ("recording",),
+        "warn",
+        f"vMix preset was not found: {expected}",
     )
+
+
+def should_prompt_manual_vmix_preset(entry_path: str, *, preset_found: bool) -> bool:
+    """Dialog for a hand-loaded preset is only for a new recording with no file."""
+    return entry_path == "record" and not preset_found
 
 
 def check_storage(

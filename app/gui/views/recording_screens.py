@@ -18,9 +18,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.controller.paths import ASSETS_DIR, DEFAULT_SCAN_ROOT
+from app.controller.paths import (
+    ASSETS_DIR,
+    DEFAULT_SCAN_ROOT,
+    expected_vmix_preset_path,
+    find_vmix_preset,
+)
+from app.controller.preflight import should_prompt_manual_vmix_preset
 from app.controller.recording import recording_warmup_phrases_html
-from app.gui.dialogs import confirm_action
+from app.gui.dialogs import confirm_action, confirm_manual_vmix_preset
 from app.gui.recording_alarm import (
     RECORDING_ALARM_URGENT_MS,
     RECORDING_STOPPED_TEXT,
@@ -182,8 +188,27 @@ class VmixPresetScreen(_StatusScreen):
             self._next.show()
             self._next.setEnabled(True)
             return
+        entry = ctx.entry_path if ctx is not None else ""
+        if should_prompt_manual_vmix_preset(
+            entry,
+            preset_found=find_vmix_preset() is not None,
+        ):
+            if not confirm_manual_vmix_preset(self, expected_vmix_preset_path()):
+                self._go_back()
+                return
+            self._use_manual_preset(ctx)
+            return
         self._set_busy("Opening the PIAB vMix preset…")
         self._run(self.controller.open_vmix_preset_step, on_ok=self._on_ok)
+
+    def _use_manual_preset(self, ctx) -> None:
+        """Skip OpenPreset and continue as if the user loaded a preset."""
+        if ctx is not None:
+            ctx.manual_vmix_preset = True
+        self.controller.allow_manual_vmix_preset()
+        self._detail.setText("Using the preset you loaded in vMix.")
+        raise_app_window(self)
+        self.navigate.emit("B3")
 
     def _on_ok(self, result) -> None:
         if not result.ok:

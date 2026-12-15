@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from app.controller.paths import expected_vmix_preset_path
 from app.controller.types import PreflightReport
+from app.gui.dialogs import inform_missing_vmix_preset
 from app.gui.widgets.screen_base import ScreenWidget
 from app.gui.widgets.selectable_text import body_label, heading_label
 
@@ -118,3 +120,12 @@ class PreflightScreen(ScreenWidget):
         self._summary.setText(" ".join(parts))
         self._continue.setEnabled(can_continue)
         self._retry.setEnabled(True)
+        self._notify_missing_preset(report)
+
+    def _notify_missing_preset(self, report: PreflightReport) -> None:
+        missing = any(
+            check.id == "vmix_preset" and check.status != "ok" for check in report.checks
+        )
+        if not missing:
+            return
+        inform_missing_vmix_preset(self, expected_vmix_preset_path())

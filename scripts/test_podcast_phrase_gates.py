@@ -15,6 +15,7 @@ from podcast_phrase_gates import (
     podcast_phrase_cli_args,
     prepped_audio_wav_from_state,
     save_phrase_gates,
+    start_alternate_phrases_from_gates,
     start_countdown_tokens_from_gates,
     start_trigger_phrase_from_gates,
 )
@@ -22,11 +23,28 @@ from podcast_phrase_gates import (
 
 class PhraseGatesTests(unittest.TestCase):
     def test_embedded_defaults_separate_trigger_and_countdown(self) -> None:
-        self.assertIn("start_trigger_phrase", EMBEDDED_DEFAULTS)
+        self.assertEqual(
+            EMBEDDED_DEFAULTS["start_trigger_phrase"],
+            "Computer, Begin Program",
+        )
+        self.assertEqual(
+            EMBEDDED_DEFAULTS["start_alternate_phrases"],
+            [
+                "I solemnly swear I'm up to no good",
+                "Computer, Start Program",
+                "Computer, Launch Program",
+            ],
+        )
         self.assertIn("start_countdown_tokens", EMBEDDED_DEFAULTS)
-        self.assertIn("end_phrases", EMBEDDED_DEFAULTS)
+        self.assertEqual(EMBEDDED_DEFAULTS["end_phrases"][0], "Computer, End Program.")
+        self.assertEqual(
+            EMBEDDED_DEFAULTS["end_phrases"][1:],
+            [
+                "Mischief Managed",
+                "Be excellent to each other and party on dudes",
+            ],
+        )
         self.assertIn("pause_phrases", EMBEDDED_DEFAULTS)
-        self.assertGreaterEqual(len(EMBEDDED_DEFAULTS["end_phrases"]), 1)
         self.assertGreaterEqual(len(EMBEDDED_DEFAULTS["pause_phrases"]), 2)
         self.assertNotIn("Hut of brown, now sit down", EMBEDDED_DEFAULTS["end_phrases"])
         self.assertIn("Computer Freeze Program.", EMBEDDED_DEFAULTS["pause_phrases"][0])
@@ -39,6 +57,7 @@ class PhraseGatesTests(unittest.TestCase):
             (root / "podcast-phrase-gates.json").write_text(
                 json.dumps(
                     {
+                        "start_trigger_phrase": "",
                         "start_phrase": (
                             "I solemnly swear I'm up to no good, in five four three two"
                         ),
@@ -55,7 +74,7 @@ class PhraseGatesTests(unittest.TestCase):
             gates = load_phrase_gates(repo_root=root, create_file_if_missing=False)
             self.assertEqual(
                 start_trigger_phrase_from_gates(gates),
-                "I solemnly swear I'm up to no good",
+                "i solemnly swear i'm up to no good",
             )
             self.assertEqual(
                 start_countdown_tokens_from_gates(gates),
@@ -82,7 +101,18 @@ class PhraseGatesTests(unittest.TestCase):
             save_phrase_gates({}, repo_root=root)
             args = podcast_phrase_cli_args({})
             self.assertIn("--start-trigger-phrase", args)
-            self.assertEqual(args.count("--end-phrase"), 2)
+            self.assertEqual(
+                args[args.index("--start-trigger-phrase") + 1],
+                "Computer, Begin Program",
+            )
+            self.assertEqual(args.count("--start-alternate-phrase"), 3)
+            self.assertEqual(args.count("--end-phrase"), 3)
+            self.assertEqual(args[args.index("--end-phrase") + 1], "Computer, End Program.")
+            self.assertIn("I solemnly swear I'm up to no good", args)
+            self.assertIn("Computer, Start Program", args)
+            self.assertIn("Computer, Launch Program", args)
+            self.assertIn("Mischief Managed", args)
+            self.assertIn("Be excellent to each other and party on dudes", args)
             self.assertEqual(args.count("--pause-phrase"), 2)
             self.assertIn("--start-phrase-countdown", args)
             self.assertIn("--start-phrase-countdown-suffix", args)
@@ -91,10 +121,24 @@ class PhraseGatesTests(unittest.TestCase):
     def test_end_phrases_from_gates(self) -> None:
         gates = load_phrase_gates(create_file_if_missing=False)
         phrases = end_phrases_from_gates(gates)
-        self.assertGreaterEqual(len(phrases), 2)
-        self.assertEqual(phrases[0], "Mischief Managed")
-        self.assertIn("Be excellent to each other and party on dudes", phrases)
-        self.assertNotIn("Hut of brown, now sit down", phrases)
+        self.assertEqual(
+            phrases,
+            [
+                "Computer, End Program.",
+                "Mischief Managed",
+                "Be excellent to each other and party on dudes",
+            ],
+        )
+        gates_start = start_trigger_phrase_from_gates(gates)
+        self.assertEqual(gates_start, "Computer, Begin Program")
+        self.assertEqual(
+            start_alternate_phrases_from_gates(gates),
+            [
+                "I solemnly swear I'm up to no good",
+                "Computer, Start Program",
+                "Computer, Launch Program",
+            ],
+        )
 
     def test_cli_args_include_pause_audio_when_wav_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
