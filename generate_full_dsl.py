@@ -236,6 +236,11 @@ def parse_args() -> argparse.Namespace:
              "Off by default for normal two-speaker interviews.",
     )
     parser.add_argument(
+        "--reviewed-speakers",
+        action="store_true",
+        help="Keep the supplied speaker roles when trimming at a start phrase.",
+    )
+    parser.add_argument(
         "--start-trigger-phrase",
         default=None,
         help=(
@@ -1601,9 +1606,9 @@ def _intended_camera(
     """
     Camera selection per transcript row.
 
-    Rule tweak: a *single* very brief interjection (e.g. "Mm-hmm.", "Yeah.") should not
-    flip the camera on its own. Two consecutive interjections, or any longer utterance,
-    can still flip as normal. Interjection suppression applies only to speaker_id 0/1.
+    A single brief interjection (e.g. "Mm-hmm." or "Yeah.") should not flip
+    the camera on its own, regardless of speaker ID. Two consecutive
+    interjections on the same angle or a longer utterance can still flip.
     """
     mapping: Mapping[int, str] = cam_by_speaker or CAM_BY_SPEAKER_ID
     base = [mapping.get(r.speaker_id, "speaker_0") for r in rows]
@@ -1616,12 +1621,6 @@ def _intended_camera(
 
     for r, cam in zip(rows, base):
         if last_cam is None:
-            effective.append(cam)
-            last_cam = cam
-            pending_other_cam = None
-            continue
-
-        if r.speaker_id not in (0, 1):
             effective.append(cam)
             last_cam = cam
             pending_other_cam = None
@@ -2068,7 +2067,7 @@ def _main_impl() -> int:
         cam_by_speaker[2] = str(args.wide_camera)
     if args.speaker_3_to_wide:
         cam_by_speaker[3] = str(args.wide_camera)
-    if start_cut is not None:
+    if start_cut is not None and not args.reviewed_speakers:
         cam_by_speaker = _cam_by_speaker_with_host(
             start_cut.host_speaker_id, cam_by_speaker
         )
@@ -2227,11 +2226,16 @@ def _main_impl() -> int:
             if start_cut.opening_from_quietest
             else "fallback preroll"
         )
+        host_note = (
+            "reviewed speaker roles unchanged"
+            if args.reviewed_speakers
+            else f"Host = transcript speaker_id {start_cut.host_speaker_id} -> speaker_0"
+        )
         lines.append(
             f"// Start phrase: {start_cut.matched_phrase!r} -> begin "
             f"{float(start_cut.opening_sec):.2f}s before {start_cut.next_word_text!r} "
             f"({start_how}; abs {start_cut.content_start_abs:.3f}s); "
-            f"Host = transcript speaker_id {start_cut.host_speaker_id} -> speaker_0"
+            f"{host_note}"
         )
     if end_cut is not None:
         end_how = (
