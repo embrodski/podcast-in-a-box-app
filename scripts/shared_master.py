@@ -17,7 +17,7 @@ from harness_episode_lib import FRONT_RE, WIDE_RE
 from harness_loudnorm import build_loudnorm_pass2_filter, measure_loudnorm
 from harness_overwrite_guard import refuse_overwrite
 from multicam_align_trim import _resolve_video_encoder, _video_encoder_args
-from shared_sync_analysis import analyze, sample
+from shared_sync_analysis import analyze, measure, sample
 
 SR = 48000
 FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-n"]
@@ -105,6 +105,17 @@ def prepare_audio(master, reference, duration, plan, stage):
     return track
 
 
+def verify_linear(plan, track, reference, duration, tolerance, directory, master):
+    """Check actual tempo-filter output, including inaccuracies introduced by atempo."""
+    if not plan["slope"] or plan.get("approved"):
+        return
+    checks = [measure(reference, track, duration, row["time"])
+              for row in plan["verification"] if row["reliable"]]
+    plan["rendered_checks"] = checks
+    if not checks or any(not row["reliable"] or abs(row["lag"]) > tolerance for row in checks):
+        review(plan, reference, master, directory)
+
+
 def mux(video, track, output, shift, downscale):
     filters = []
     if shift > 0:
@@ -150,7 +161,8 @@ def review_key(inputs, plan):
             for part in range(5):
                 source.seek(max(0, (size - 65536) * part // 4))
                 digest.update(source.read(65536))
-    digest.update(json.dumps(plan, sort_keys=True).encode())
+    # Bind the decision to the recordings and correction, independent of noisy scores.
+    digest.update(f"{plan['lag']:.7f}/{plan['slope']:.10f}".encode())
     return digest.hexdigest()[:20]
 
 
@@ -219,7 +231,8 @@ def prepare_shared(master, videos, outputs, wav, directory, *, downscale, allow_
     duration = float(ref["video"]["duration"])
     fps = float(Fraction(ref["video"]["avg_frame_rate"]))
     tolerance = 1 / fps
-    shared = min(duration, float(ref["audio"]["duration"]), float(probe(master)["audio"]["duration"]))
+    native = min(duration, float(ref["audio"]["duration"]))
+    shared = min(native, float(probe(master)["audio"]["duration"]))
     plan = analyze(reference, master, shared, tolerance)
     if plan["review"]:
         review(plan, reference, master, directory)
@@ -228,8 +241,15 @@ def prepare_shared(master, videos, outputs, wav, directory, *, downscale, allow_
     for video in videos:
         if video == reference:
             continue
-        common = min(shared, float(metadata[video]["audio"]["duration"]))
+        common = min(native, float(metadata[video]["audio"]["duration"]))
         angle = analyze(reference, video, common, tolerance, camera=True)
+        # Pictures move in whole frames. Check the realizable shift before accepting it.
+        video_fps = float(Fraction(metadata[video]["video"]["avg_frame_rate"]))
+        angle["lag"] = round(angle["lag"] * video_fps) / video_fps
+        errors = [abs(row["lag"] - angle["lag"]) for row in angle["measurements"] if row["reliable"]]
+        angle["max_error_ms"] = max(errors, default=0) * 1000
+        if max(errors, default=0) > tolerance:
+            angle["review"] = True
         if angle["review"]:
             review(angle, reference, video, directory, camera=True)
         cameras[video.name] = angle
@@ -241,6 +261,12 @@ def prepare_shared(master, videos, outputs, wav, directory, *, downscale, allow_
     with tempfile.TemporaryDirectory(dir=wav.parent) as temp:
         stage = Path(temp)
         track = prepare_audio(master, reference, duration, result, stage)
+        verify_linear(result, track, reference, shared, tolerance, directory, master)
+        if plan["slope"] and not result["slope"]:
+            original = stage / "start-aligned"
+            original.mkdir()
+            result["lag_ms"] = 0
+            track = prepare_audio(master, reference, duration, result, original)
         digest = audio_digest(track)
         for video, output in zip(videos, outputs):
             shift = cameras.get(video.name, {}).get("lag", 0)
@@ -249,8 +275,8 @@ def prepare_shared(master, videos, outputs, wav, directory, *, downscale, allow_
             mux(video, track, staged, shift, resize)
             if audio_digest(staged) != digest:
                 raise RuntimeError(f"Audio packet verification failed for {video.name}")
-        wide = stage / outputs[videos.index(reference)].name
-        extract_mp4_audio_wav(wide, stage / wav.name, channels=1)
+        anchor = stage / outputs[videos.index(reference)].name
+        extract_mp4_audio_wav(anchor, stage / wav.name, channels=1)
         if abs(float(probe(stage / wav.name)["audio"]["duration"]) - duration) > 0.025:
             raise RuntimeError("Extracted master duration differs from reference.")
         if any(file_stamp(Path(name)) != stamp for name, stamp in sources.items()):

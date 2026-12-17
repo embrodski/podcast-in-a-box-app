@@ -8,8 +8,8 @@ from unittest.mock import patch
 import numpy as np
 from scipy.io import wavfile
 
-from shared_sync_analysis import correlate, fit
-from shared_master import current, reference_camera, review
+from shared_sync_analysis import checkpoints, correlate, fit
+from shared_master import current, reference_camera, review, verify_linear
 from harness_video_sync import run_video_sync
 
 
@@ -18,6 +18,24 @@ def points(offsets):
 
 
 class SharedSyncTests(unittest.TestCase):
+    def test_minute_spacing_and_camera_check(self):
+        self.assertEqual(checkpoints(190), [2.5, 60, 120, 180, 187.5])
+        self.assertEqual(checkpoints(190, camera=True), [2.5, 95, 187.5])
+        self.assertEqual(fit(points([.01, .03, .02]), [], .04, camera=True)["lag"], 0)
+        self.assertTrue(fit(points([0, .1, .2]), [], .04, camera=True)["review"])
+
+    @patch("shared_master.review")
+    @patch("shared_master.measure")
+    def test_bad_tempo_output_requires_review(self, measure, review_clip):
+        plan = fit(points([0, .06, .12]), points([0]), .04)
+        measure.return_value = dict(lag=.09, reliable=True)
+        verify_linear(plan, "track", "wide", 125, .04, "temp", "wav")
+        review_clip.assert_called_once()
+
+    def test_silence_is_not_a_sync_match(self):
+        self.assertEqual(correlate(np.zeros(8000), np.zeros(8000), 1), (0, 0))
+        self.assertTrue(fit([dict(time=0, reliable=False)], [], .04)["review"])
+
     def test_signed_lag(self):
         x = np.random.default_rng(1).normal(size=40000)
         y = -np.roll(x, 1600)
@@ -69,13 +87,17 @@ class SharedSyncTests(unittest.TestCase):
             wavfile.write(clean, 48000, np.pad(noise[:288000], (9600, 0)))
             wide = raw / "Wide.mp4"
             guest = raw / "Guest.mp4"
+            host = raw / "Host.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                             "color=size=64x64:rate=24:duration=8", "-i", str(ambient),
                             "-c:v", "libx264", "-c:a", "aac", str(wide)], check=True)
             shutil.copyfile(wide, guest)
-            result = run_video_sync(raw, clean, [guest, wide])
+            shutil.copyfile(wide, host)
+            result = run_video_sync(raw, clean, [host, guest, wide])
             report = result["sync_reports"][0]
             self.assertTrue(report["verified"])
+            self.assertEqual(report["video_path"], str(wide))
+            self.assertEqual(len(result["prepped_videos"]), 3)
             self.assertAlmostEqual(report["lag_ms"], 200, delta=1)
             self.assertAlmostEqual(report["tail_seconds"], 2, delta=.01)
             rate, data = wavfile.read(result["prepped_audio_wav"])
@@ -84,3 +106,6 @@ class SharedSyncTests(unittest.TestCase):
             self.assertTrue(current(result))
             clean.unlink()
             self.assertFalse(current(result))
+            from harness_transcribe_prepped import verified_wav
+            with self.assertRaisesRegex(ValueError, "before transcription"):
+                verified_wav(result)

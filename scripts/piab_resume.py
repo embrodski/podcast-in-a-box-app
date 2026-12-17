@@ -399,7 +399,7 @@ def build_prep_resume_plan(
         start_step = PREP_STEP_ORDER[0]
 
     start_idx = _step_index(start_step)
-    if resume and not from_step and state.get("main_prepped", {}).get("shared_sync_files"):
+    if resume and not from_step and (state.get("main_prepped") or {}).get("shared_sync_files"):
         for earlier in PREP_STEP_ORDER[:start_idx]:
             if not completion[earlier]:
                 start_step = earlier

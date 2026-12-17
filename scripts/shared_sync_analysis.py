@@ -115,4 +115,3 @@ def analyze(reference, other, duration, tolerance, *, camera=False):
         for i in np.linspace(0, len(mids) - 1, min(len(mids), 12), dtype=int):
             checks.append(measure(reference, other, duration, mids[i]))
     return fit(rows, checks, tolerance, camera=camera)
-
