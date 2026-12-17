@@ -29,6 +29,36 @@ from generate_full_dsl import (
 
 
 class GenerateFullDslTests(unittest.TestCase):
+    def test_one_brief_acknowledgment_holds_for_any_speaker_id(self) -> None:
+        cameras = {0: "speaker_0", 1: "speaker_1", 2: "wide", 3: "wide"}
+        cases = [
+            (1, 0, "speaker_0"),
+            (0, 1, "speaker_1"),
+            (0, 2, "wide"),
+            (0, 3, "wide"),
+            (1, 9, "speaker_0"),  # Unmapped IDs retain the usual Host fallback.
+        ]
+        for current, interjecting, next_camera in cases:
+            with self.subTest(speaker_id=interjecting):
+                rows = [
+                    Row(0, 0.0, 2.0, "First speaker talks.", current, ""),
+                    Row(1, 2.2, 2.4, "Yeah.", interjecting, ""),
+                    Row(2, 3.0, 5.0, "Second speaker talks.", interjecting, ""),
+                ]
+                held = cameras[current]
+                self.assertEqual(_intended_camera(rows, cameras), [held, held, next_camera])
+
+    def test_repeated_wide_acknowledgments_can_still_cut(self) -> None:
+        rows = [
+            Row(0, 0.0, 2.0, "Host speaks.", 0, "Host"),
+            Row(1, 2.2, 2.4, "Yeah.", 2, "Producer"),
+            Row(2, 2.5, 2.7, "Yeah.", 2, "Producer"),
+        ]
+        self.assertEqual(
+            _intended_camera(rows, {0: "speaker_0", 2: "wide"}),
+            ["speaker_0", "speaker_0", "wide"],
+        )
+
     def test_final_row_gets_default_two_second_tail(self) -> None:
         row = Row(
             idx=12,
