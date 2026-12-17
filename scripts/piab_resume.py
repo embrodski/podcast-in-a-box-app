@@ -138,7 +138,15 @@ def rehydrate_main_prepped(state: dict) -> dict | None:
     if not prepped_wavs:
         return None
     anchor = next((w for w in prepped_wavs if BEN_HOST_RE.search(w.name)), prepped_wavs[0])
+    report = temp_dir / f"{anchor.stem}-sync.json"
+    verification = {}
+    if report.is_file():
+        data = json.loads(report.read_text(encoding="utf-8"))
+        if not data.get("verified") or str(anchor.resolve()) not in data.get("shared_sync_files", {}):
+            return None
+        verification = {"shared_sync_files": data["shared_sync_files"], "sync_report_path": str(report)}
     return {
+        **verification,
         "input_dir": str(input_dir.resolve()),
         "temp_dir": str(temp_dir.resolve()),
         "prepped_videos": [str(p.resolve()) for p in prepped_videos],
@@ -181,6 +189,11 @@ def detect_prep_completion(state: dict) -> dict[str, bool]:
         if rebuilt:
             main_prepped = rebuilt
 
+    from shared_master import current
+    if not current(main_prepped):
+        return {"06_conversation_sync": combined is not None, "07_deroom_placeholder": clean is not None,
+                "08_video_sync": False, "09_transcribe": False, "10_one_min_test": False}
+
     transcript_json = None
     if state.get("main_transcript_json") and Path(state["main_transcript_json"]).is_file():
         transcript_json = Path(state["main_transcript_json"])
@@ -189,6 +202,9 @@ def detect_prep_completion(state: dict) -> dict[str, bool]:
         if candidate.is_file():
             transcript_json = candidate
 
+    if transcript_json and main_prepped and main_prepped.get("shared_sync_files"):
+        if transcript_json.stat().st_mtime_ns < Path(main_prepped["prepped_audio_wav"]).stat().st_mtime_ns:
+            transcript_json = None
     temp = Path(state["paths"]["temp"])
     sync_flag = load_failed_sync_confidence_flag(temp)
     ab_no_offset = output_dir / ONE_MIN_NO_OFFSET
@@ -200,6 +216,9 @@ def detect_prep_completion(state: dict) -> dict[str, bool]:
         else one_min.is_file()
     )
 
+    if main_prepped and main_prepped.get("shared_sync_files"):
+        one_min_complete = bool(transcript_json and one_min.is_file()
+                                and one_min.stat().st_mtime_ns >= transcript_json.stat().st_mtime_ns)
     return {
         "06_conversation_sync": combined is not None,
         "07_deroom_placeholder": clean is not None,
@@ -380,6 +399,12 @@ def build_prep_resume_plan(
         start_step = PREP_STEP_ORDER[0]
 
     start_idx = _step_index(start_step)
+    if resume and not from_step and state.get("main_prepped", {}).get("shared_sync_files"):
+        for earlier in PREP_STEP_ORDER[:start_idx]:
+            if not completion[earlier]:
+                start_step = earlier
+                start_idx = _step_index(earlier)
+                break
 
     # Ensure prior steps have artifacts when resuming mid-pipeline.
     missing: list[str] = []

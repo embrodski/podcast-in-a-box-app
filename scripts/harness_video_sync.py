@@ -1,30 +1,20 @@
-"""Video-sync orchestration for inkhaven-episode-harness (video-sync skill rules).
-
-Multicam prep applies two-pass -14 LUFS during re-encode when there are 2+ cameras
-(see docs/loudness-normalization.md). Single-camera prep loudnorms after copy.
-Anchor *-prepped.wav is extracted from the normalized anchor prepped MP4.
-"""
-
+"""Select camera roles and prepare a shared master before transcription."""
 from __future__ import annotations
 
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness_autocut_common import run_cmd
 from harness_episode_lib import (
     BEN_HOST_RE,
     FRONT_RE,
     INTRO_RE,
     RAW_WORD_RE,
     READING_RE,
-    REPO_ROOT,
     SIDE_RE,
     VID_RE,
     WIDE_RE,
 )
-from harness_overwrite_guard import refuse_overwrite
 
 
 @dataclass
@@ -148,92 +138,17 @@ def run_video_sync(
     allow_overwrite: bool = False,
 ) -> dict:
     dirs = resolve_video_sync_dirs(raw_dir)
-    synced_paths: list[Path] = []
-    predicted_prepped: list[Path] = []
-    anchor_wav = dirs.input_dir / prepped_wav_basename(audio_file)
+    return prepare_in_dirs(dirs, audio_file, videos, allow_overwrite=allow_overwrite,
+                           downscale=not no_downscale_1080p)
 
-    for video in videos:
-        synced_name = synced_basename(video)
-        synced_path = dirs.sync_dir / synced_name
-        refuse_overwrite(synced_path, allow_overwrite=allow_overwrite)
-        predicted_prepped.append(dirs.input_dir / prepped_basename(synced_name))
-    refuse_overwrite(anchor_wav, allow_overwrite=allow_overwrite)
 
-    for video in videos:
-        synced_name = synced_basename(video)
-        synced_path = dirs.sync_dir / synced_name
-        report_path = dirs.sync_dir / synced_name.replace(".mp4", ".json")
-        run_cmd(
-            [
-                sys.executable,
-                str(REPO_ROOT / "scripts" / "sync_video_wav_replace.py"),
-                str(video.resolve()),
-                str(audio_file.resolve()),
-                "-o",
-                str(synced_path),
-                "--json-report",
-                str(report_path),
-            ]
-        )
-        synced_paths.append(synced_path)
+def prepare_in_dirs(
+    dirs: VideoSyncDirs, audio_file: Path, videos: list[Path], *,
+    allow_overwrite: bool, downscale: bool = True,
+) -> dict:
+    from shared_master import prepare_shared
 
-    for prepped in predicted_prepped:
-        refuse_overwrite(prepped, allow_overwrite=allow_overwrite)
-
-    prepped_paths: list[Path] = []
-    anchor_prepped: Path | None = None
-    anchor_wav: Path | None = None
-
-    if len(videos) >= 2:
-        mc_cmd = [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "multicam_align_trim.py"),
-            "--prepped-names",
-            "--out-dir",
-            str(dirs.input_dir),
-            "--json-report",
-            str(dirs.temp_dir / "video-sync-multicam.json"),
-            *[str(p) for p in synced_paths],
-        ]
-        if no_downscale_1080p:
-            mc_cmd.append("--no-downscale-1080p")
-        run_cmd(mc_cmd)
-        for synced in synced_paths:
-            prepped = dirs.input_dir / prepped_basename(synced.name)
-            if not prepped.is_file():
-                raise FileNotFoundError(f"Missing multicam output: {prepped}")
-            prepped_paths.append(prepped)
-        anchor_prepped = dirs.input_dir / prepped_basename(synced_paths[0].name)
-    else:
-        for synced in synced_paths:
-            dest = dirs.input_dir / synced.name
-            if synced != dest:
-                import shutil
-
-                shutil.copy2(synced, dest)
-            prepped_paths.append(dest)
-        anchor_prepped = prepped_paths[0]
-
-        from harness_loudnorm import normalize_prepped_outputs
-
-        normalize_prepped_outputs(prepped_paths)
-
-    wav_out = dirs.input_dir / prepped_wav_basename(audio_file)
-    run_cmd(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "extract_mp4_audio_wav.py"),
-            str(anchor_prepped),
-            str(wav_out),
-        ]
-    )
-    anchor_wav = wav_out
-
-    return {
-        "input_dir": str(dirs.input_dir),
-        "temp_dir": str(dirs.temp_dir),
-        "synced": [str(p) for p in synced_paths],
-        "prepped_videos": [str(p) for p in prepped_paths],
-        "prepped_audio_wav": str(anchor_wav),
-        "loudnorm_target_lufs": -14.0,
-    }
+    outputs = [dirs.input_dir / prepped_basename(synced_basename(v)) for v in videos]
+    wav = dirs.input_dir / prepped_wav_basename(audio_file)
+    return prepare_shared(audio_file, videos, outputs, wav, dirs.temp_dir,
+                          downscale=downscale, allow_overwrite=allow_overwrite)

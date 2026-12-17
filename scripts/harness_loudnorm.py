@@ -65,7 +65,7 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 def parse_loudnorm_json(stderr_or_stdout: str) -> dict:
     """Extract the loudnorm JSON object ffmpeg prints with print_format=json."""
-    match = re.search(r"\{[\s\S]*\}", stderr_or_stdout)
+    match = re.search(r'\{[^{}]*"input_i"[^{}]*\}', stderr_or_stdout)
     if not match:
         raise RuntimeError("loudnorm pass 1 did not emit JSON stats")
     return json.loads(match.group(0))

@@ -426,9 +426,17 @@ def promote_short_source_preview_to_canonical(
     if not isinstance(prep, dict):
         raise ValueError("Short-source Fast Preview has no sandbox prepped media to reuse.")
 
-    promoted_prep = _rewrite_preview_paths_in_value(
-        prep, working, allow_overwrite=allow_overwrite
-    )
+    shared = "shared_sync_files" in prep
+    if shared:
+        from shared_master import current, file_stamp
+
+        if not current(prep):
+            raise ValueError("Preview media changed. Rebuild the preview before promotion.")
+        # Shared audio is muxed directly into the final files. Avoid copying
+        # each video twice or promoting the original camera via report metadata.
+        prep = {k: v for k, v in prep.items()
+                if k not in ("synced", "sync_reports", "shared_sync_files")}
+    promoted_prep = _rewrite_preview_paths_in_value(prep, working, allow_overwrite=allow_overwrite)
     transcript = artifacts.get("main_transcript_json")
     combined = artifacts.get("main_combined_audio")
     clean = artifacts.get("main_clean_audio")
@@ -445,6 +453,14 @@ def promote_short_source_preview_to_canonical(
             clean, working, allow_overwrite=allow_overwrite
         )
 
+    if shared:
+        promoted_prep["synced"] = promoted_prep["prepped_videos"]
+        promoted_prep["input_dir"] = str(working / "Input")
+        promoted_prep["temp_dir"] = str(working / "Temp")
+        files = [*promoted_prep["prepped_videos"], promoted_prep["prepped_audio_wav"],
+                 state["main_clean_audio"]]
+        files.extend(str(working / "Raw" / name) for name in LABELED_RAW_FILES)
+        promoted_prep["shared_sync_files"] = {name: file_stamp(Path(name)) for name in files}
     state["main_prepped"] = promoted_prep
     if choice == "forced_offset":
         state["main_prepped_forced_offset"] = promoted_prep

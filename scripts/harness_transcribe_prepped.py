@@ -22,6 +22,14 @@ from harness_episode_lib import (
 from harness_overwrite_guard import HarnessOverwriteError, OVERWRITE_EXIT_CODE, refuse_overwrite
 
 
+def verified_wav(prep: dict) -> Path:
+    from shared_master import current
+
+    if not current(prep):
+        raise ValueError("Sync inputs or outputs changed. Run video sync again before transcription.")
+    return Path(prep["prepped_audio_wav"])
+
+
 def _run_transcribe(wav: Path, api_key: str, *, allow_overwrite: bool) -> Path:
     transcript_json = wav.parent / f"{wav.stem} Transcript.json"
     refuse_overwrite(transcript_json, allow_overwrite=allow_overwrite)
@@ -78,7 +86,7 @@ def main() -> int:
                     "reading_prepped missing from episode state; "
                     "run harness_run_video_sync_scope.py --scope reading (step 10) first."
                 )
-            wav = Path(prepped["prepped_audio_wav"])
+            wav = verified_wav(prepped)
             transcript = _run_transcribe(wav, api_key, allow_overwrite=args.allow_overwrite)
             state["reading_transcript_json"] = str(transcript)
             steps["11_reading_transcript"] = step_state(
@@ -97,7 +105,7 @@ def main() -> int:
                     "main_prepped missing from episode state; "
                     "run harness_run_video_sync_scope.py --scope main (step 12) first."
                 )
-            wav = Path(prepped["prepped_audio_wav"])
+            wav = verified_wav(prepped)
             transcript = _run_transcribe(wav, api_key, allow_overwrite=args.allow_overwrite)
             state["main_transcript_json"] = str(transcript)
             steps["13_main_transcript"] = step_state(

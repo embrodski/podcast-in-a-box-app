@@ -20,12 +20,7 @@ from episode_segments import MAIN_SEGMENT_KEY, save_segments_file, segments_path
 from harness_autocut_common import render_dsl, run_cmd
 from harness_episode_lib import REPO_ROOT, pick_interview_videos, step_state, utc_now_iso
 from harness_overwrite_guard import refuse_overwrite
-from harness_video_sync import (
-    find_scope_videos,
-    prepped_basename,
-    prepped_wav_basename,
-    synced_basename,
-)
+from harness_video_sync import find_scope_videos
 
 FAILED_SYNC_CONFIDENCE_JSON = "failed-sync-confidence.json"
 AV_SYNC_FORCED_DIR = Path("av-sync") / "forced-offset"
@@ -164,67 +159,14 @@ def prep_video_sync_variant(
     force_detected_lag: bool,
     allow_overwrite: bool,
 ) -> dict[str, Any]:
-    """Sync + multicam + extract anchor WAV under ``work_dir``."""
-    sync_dir = work_dir / "synced"
-    prepped_dir = work_dir / "prepped"
-    sync_dir.mkdir(parents=True, exist_ok=True)
-    prepped_dir.mkdir(parents=True, exist_ok=True)
+    from harness_video_sync import VideoSyncDirs, prepare_in_dirs
 
-    synced_paths: list[Path] = []
-    reports: list[dict[str, Any]] = []
-    for video in videos:
-        synced_path = sync_dir / synced_basename(video)
-        report = run_sync_pass(
-            video,
-            sync_audio,
-            synced_path,
-            force_detected_lag=force_detected_lag,
-            allow_overwrite=allow_overwrite,
-        )
-        reports.append(report)
-        synced_paths.append(synced_path)
-
-    mc_cmd = [
-        sys.executable,
-        str(REPO_ROOT / "scripts" / "multicam_align_trim.py"),
-        "--prepped-names",
-        "--out-dir",
-        str(prepped_dir),
-        "--json-report",
-        str(work_dir / "video-sync-multicam.json"),
-        *[str(p) for p in synced_paths],
-    ]
-    run_cmd(mc_cmd)
-
-    prepped_paths: list[Path] = []
-    for synced in synced_paths:
-        prepped = prepped_dir / prepped_basename(synced.name)
-        if not prepped.is_file():
-            raise FileNotFoundError(f"Missing multicam output: {prepped}")
-        prepped_paths.append(prepped)
-
-    anchor_prepped = prepped_dir / prepped_basename(synced_paths[0].name)
-    wav_out = prepped_dir / prepped_wav_basename(sync_audio)
-    run_cmd(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "extract_mp4_audio_wav.py"),
-            str(anchor_prepped),
-            str(wav_out),
-        ]
-    )
-
-    ben, guest, wide = pick_interview_videos([str(p) for p in prepped_paths])
-    return {
-        "input_dir": str(prepped_dir.resolve()),
-        "temp_dir": str(work_dir.resolve()),
-        "synced": [str(p.resolve()) for p in synced_paths],
-        "prepped_videos": [str(ben), str(guest), str(wide)],
-        "prepped_audio_wav": str(wav_out.resolve()),
-        "sync_reports": reports,
-        "force_detected_lag": force_detected_lag,
-        "work_dir": str(work_dir.resolve()),
-    }
+    prepped = work_dir / "prepped"
+    prepped.mkdir(parents=True, exist_ok=True)
+    dirs = VideoSyncDirs(raw_dir, raw_dir.parent, prepped, work_dir, work_dir)
+    result = prepare_in_dirs(dirs, sync_audio, videos, allow_overwrite=allow_overwrite)
+    result.update(force_detected_lag=force_detected_lag, work_dir=str(work_dir.resolve()))
+    return result
 
 
 def _prep_for_full_segments(state: dict[str, Any]) -> dict[str, Any]:

@@ -28,7 +28,7 @@ from harness_notify_failure import (
     notify_harness_failure,
 )
 from harness_overwrite_guard import HarnessOverwriteError, OVERWRITE_EXIT_CODE, refuse_overwrite
-from harness_transcribe_prepped import _run_transcribe
+from harness_transcribe_prepped import _run_transcribe, verified_wav
 from harness_av_sync_lib import (
     SYNC_CHOICE_FORCED_OFFSET,
     prep_video_sync_variant,
@@ -170,7 +170,7 @@ def run_full_prep_after_preview(
     state["resume_at"] = "09_transcribe"
     save_piab_state(working, state)
     api_key = read_elevenlabs_api_key()
-    wav = Path(result["prepped_audio_wav"])
+    wav = verified_wav(result)
     transcript = _run_transcribe(wav, api_key, allow_overwrite=allow_overwrite)
     state["main_transcript_json"] = str(transcript)
     mark_step(

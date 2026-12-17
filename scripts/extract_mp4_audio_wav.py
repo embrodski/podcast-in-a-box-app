@@ -30,6 +30,7 @@ def extract_mp4_audio_wav(
     out_wav: Path,
     *,
     sample_rate: int = 48000,
+    channels: int = 2,
 ) -> None:
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     _run(
@@ -43,7 +44,7 @@ def extract_mp4_audio_wav(
             str(video.resolve()),
             "-vn",
             "-ac",
-            "2",
+            str(channels),
             "-ar",
             str(sample_rate),
             "-c:a",

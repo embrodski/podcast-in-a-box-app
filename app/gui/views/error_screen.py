@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout
+import re
+from pathlib import Path
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from app.gui.failure_context import clear_failure_context
 from app.gui.widgets.path_banner import PathBanner
@@ -26,7 +31,8 @@ class ErrorScreen(ScreenWidget):
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
 
-        layout.addWidget(heading_label("Something went wrong"))
+        self._heading = heading_label("Something went wrong")
+        layout.addWidget(self._heading)
         self._summary = body_label("")
         layout.addWidget(self._summary)
 
@@ -36,6 +42,18 @@ class ErrorScreen(ScreenWidget):
         self._detail = selectable_plain_text(visible_rows=5)
         self._detail.hide()
         layout.addWidget(self._detail)
+
+        self._review_folder: Path | None = None
+        self._review = QWidget()
+        options = QHBoxLayout(self._review)
+        for choice, title in (("aligned", "original timing"), ("detected", "detected timing")):
+            play = QPushButton(f"Play {title}")
+            play.clicked.connect(lambda checked=False, key=choice: self._play(key))
+            options.addWidget(play)
+            use = QPushButton(f"Use {title}")
+            use.clicked.connect(lambda checked=False, key=choice: self._approve(key))
+            options.addWidget(use)
+        layout.addWidget(self._review)
 
         self._hint = body_label(
             "Your session is saved at the path below. "
@@ -115,6 +133,37 @@ class ErrorScreen(ScreenWidget):
             if info.retry_screen in {"E1", "F4"}
             else "Continue"
         )
+        self._review_folder = None
+        message = f"{info.summary} {info.detail} {ctx.failure_detail if ctx else ''}"
+        match = re.search(r"sync-review[/\\]([a-f0-9]{20})", message)
+        if folder and match:
+            for root in (folder, folder / "Preview Files"):
+                candidate = root / "Temp" / "sync-review" / match[1]
+                if (candidate / "review.json").is_file() and not (candidate / "choice.txt").exists():
+                    self._review_folder = candidate
+                    break
+        pending = self._review_folder is not None
+        self._review.setVisible(pending)
+        self._retry.setEnabled(not pending)
+        self._heading.setText("Review audio timing" if pending else "Something went wrong")
+        if pending:
+            self._summary.setText("Compare both clips and select the better match before transcription.")
+            self._step.hide()
+
+    def _play(self, choice: str) -> None:
+        if self._review_folder:
+            path = self._review_folder / f"{choice}.mp4"
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _approve(self, choice: str) -> None:
+        if self._review_folder:
+            try:
+                with (self._review_folder / "choice.txt").open("x", encoding="utf-8") as f:
+                    f.write(choice)
+            except OSError as exc:
+                QMessageBox.warning(self, "Could not save timing choice", str(exc))
+                return
+            self._try_again()
 
     def _try_again(self) -> None:
         ctx = self.context()
