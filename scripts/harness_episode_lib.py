@@ -465,13 +465,13 @@ def intro_steps_active(state: dict) -> bool:
 
 
 def run_conversation_sync(wav1: Path, wav2: Path) -> Path:
-    mode = os.environ.get("PIAB_AUTOMIX_DB", "9").strip().lower()
+    mode = os.environ.get("PIAB_AUTOMIX_DB", "").strip().lower()
     legacy = mode == "legacy"
     script = SYNC_SCRIPT.with_name("sync_conversation_wavs.py") if legacy else SYNC_SCRIPT
     if not script.is_file():
         raise FileNotFoundError(f"Missing sync script: {script}")
     cmd = [sys.executable, str(script), str(wav1), str(wav2)]
-    if not legacy:
+    if mode and not legacy:
         cmd.extend(["--automix-db", mode])
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
     if proc.returncode != 0:

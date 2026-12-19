@@ -19,10 +19,12 @@ means the second input is late), drift, and warnings. Outlier and reply
 detection use signal levels and frequency bands. Listen for quiet replies
 before approving a mix. DeRoom and camera sync still follow this step.
 
-To change the maximum attenuation for one launch, close the app and run
-the following in PowerShell from this checkout. Choose `0` for Sample A,
-`9` for the default, `15` for Sample C, or `legacy` for the old piecewise
-mixer. This setting affects newly combined audio only.
+The default is Sample E (`24`). It uses a steeper gain curve, 40 ms of
+lookahead, an 80 ms hold and up to 24 dB of attenuation. Other positive
+limits use the original curve. To switch for one launch, close the app
+and run the following in PowerShell from this checkout. Choose `0` for
+Sample A, `9` for the previous default, `15` for Sample C, or `legacy`
+for the old piecewise mixer. This affects newly combined audio only.
 
 ```powershell
 $env:PIAB_AUTOMIX_DB = '15'

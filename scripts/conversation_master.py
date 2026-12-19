@@ -23,6 +23,7 @@ from sync_conversation_wavs import _default_combined_output_path, _default_json_
 SR = 48000
 FRAME = SR // 100
 BLOCK = 20 * SR
+FAST_PRESET_DB = 24
 
 
 def db(x):
@@ -191,7 +192,10 @@ def automix_gains(pair, limit):
     bands = uniform_filter1d(bands.astype(float), 6, axis=2, mode='nearest').clip(min=0)
     energy = bands.sum(axis=0) / (FRAME**2 * .1875)
     floor = 1e-7
-    share = (energy + floor) / (energy.sum(axis=0) + 2*floor)
+    # Sample E emphasizes dominance while keeping equal-energy inputs balanced.
+    fast = limit == FAST_PRESET_DB
+    weights = (energy + floor)**3 if fast else energy + floor
+    share = weights / weights.sum(axis=0)
     # Keep a quieter reply when its spectrum is distinct from the louder voice.
     independent = ((bands > 3*bands[:, ::-1]) &
                    (bands > .12 * bands.sum(axis=0)) &
@@ -201,12 +205,13 @@ def automix_gains(pair, limit):
     # Don't open a quiet microphone on every brief pause.
     silent = energy.max(axis=0) < floor
     target[:, silent] = max(.5, 10**(-limit/20))
-    # 40 ms lookahead, 160 ms hold. Smooth changes in amplitude, not audio.
-    held = maximum_filter1d(target, size=21, origin=6, axis=1, mode='nearest')
+    # Both use 40 ms lookahead. E holds 80 ms, the original holds 160 ms.
+    hold, attack, release = (8, .70, .14) if fast else (16, .55, .06)
+    held = maximum_filter1d(target, size=hold+5, origin=(hold-4)//2, axis=1, mode='nearest')
     env = held[:, 0]
     for i in range(1, held.shape[1]):
         goal = held[:, i]
-        env = env + np.where(goal > env, .55, .06) * (goal-env)
+        env = env + np.where(goal > env, attack, release) * (goal-env)
         held[:, i] = env
     return held
 
@@ -249,7 +254,9 @@ def render(a, b, plan, limit, dest, folder):
             for i in range(0, n, BLOCK):
                 x = np.fromfile(scratch, 'f', min(BLOCK, n-i))
                 write24(stream, x * (10**(-1.5/20)/peak))
-    plan.update(output_frames=n, automix_db=limit, peak_dbfs=-1.5, sample_rate=SR, bits=24)
+    profile = 'fast' if limit == FAST_PRESET_DB else ('original' if limit else 'off')
+    plan.update(output_frames=n, automix_db=limit, automix_profile=profile,
+                peak_dbfs=-1.5, sample_rate=SR, bits=24)
 
 
 def combine(first, second, limit):
@@ -277,8 +284,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('first', type=Path)
     parser.add_argument('second', type=Path)
-    parser.add_argument('--automix-db', type=float, default=9,
-                        help='Maximum attenuation in dB. Set 0 to disable automixing.')
+    parser.add_argument('--automix-db', type=float, default=FAST_PRESET_DB,
+                        help='24 selects Sample E (default), 0 disables mixing automation. '
+                             'Other limits use the original curve.')
     args = parser.parse_args()
     result = combine(args.first, args.second, args.automix_db)
     print(json.dumps({k: v for k, v in result.items() if k != 'measurements'}))
