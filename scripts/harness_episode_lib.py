@@ -23,7 +23,7 @@ BEN_HOST_RE = re.compile(r"\b(ben|host)\b", re.IGNORECASE)
 INTRO_RE = re.compile(r"\bintro\b", re.IGNORECASE)
 READING_RE = re.compile(r"\breading\b", re.IGNORECASE)
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SYNC_SCRIPT = REPO_ROOT / "scripts" / "sync_conversation_wavs.py"
+SYNC_SCRIPT = REPO_ROOT / "scripts" / "conversation_master.py"
 ELEVENLABS_KEY_FILENAME = "ElevenLabs 100k Key.txt"
 ELEVENLABS_KEY_FILE = REPO_ROOT / ELEVENLABS_KEY_FILENAME
 # Fallback PIAB pipeline repo on this machine (see README); also PIAB_UPSTREAM_ROOT env.
@@ -465,9 +465,14 @@ def intro_steps_active(state: dict) -> bool:
 
 
 def run_conversation_sync(wav1: Path, wav2: Path) -> Path:
-    if not SYNC_SCRIPT.is_file():
-        raise FileNotFoundError(f"Missing sync script: {SYNC_SCRIPT}")
-    cmd = [sys.executable, str(SYNC_SCRIPT), str(wav1), str(wav2)]
+    mode = os.environ.get("PIAB_AUTOMIX_DB", "9").strip().lower()
+    legacy = mode == "legacy"
+    script = SYNC_SCRIPT.with_name("sync_conversation_wavs.py") if legacy else SYNC_SCRIPT
+    if not script.is_file():
+        raise FileNotFoundError(f"Missing sync script: {script}")
+    cmd = [sys.executable, str(script), str(wav1), str(wav2)]
+    if not legacy:
+        cmd.extend(["--automix-db", mode])
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(

@@ -2,6 +2,33 @@
 
 Standalone app leg of **Podcast in a Box (PIAB)** — built from the Cursor/agent pipeline in the parent project.
 
+## Shared Sync microphone mix
+
+Fast Preview and full preparation combine the two close microphones before
+the manual DeRoom step. The app measures shared sound in short windows
+throughout the recording. It pads the earlier timeline to preserve both
+ends and applies a single speed correction only when both speaker groups
+show consistent drift. Insufficient matches or conflicting timing can stop
+preparation for review.
+
+The mixer estimates typical speech levels from isolated passages, limits
+the quieter mic's boost to 10 dB, then turns down bleed between replies.
+It writes a 48 kHz, 24-bit mono Combined Audio WAV with a −1.5 dBFS sample
+peak. Check the sync report in Temp for the gain, lag in samples (positive
+means the second input is late), drift, and warnings. Outlier and reply
+detection use signal levels and frequency bands. Listen for quiet replies
+before approving a mix. DeRoom and camera sync still follow this step.
+
+To change the maximum attenuation for one launch, close the app and run
+the following in PowerShell from this checkout. Choose `0` for Sample A,
+`9` for the default, `15` for Sample C, or `legacy` for the old piecewise
+mixer. This setting affects newly combined audio only.
+
+```powershell
+$env:PIAB_AUTOMIX_DB = '15'
+python -m app.main
+```
+
 ## Relationship to the fallback pipeline
 
 | | **This repo (App)** | **Fallback (PIAB pipeline)** |
