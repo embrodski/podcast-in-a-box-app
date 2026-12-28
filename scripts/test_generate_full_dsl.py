@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import json
 import wave
 
@@ -23,12 +24,64 @@ from generate_full_dsl import (
     _flatten_match_words,
     _find_wide_spans,
     _intended_camera,
+    _main_impl,
     _row_segment_line,
     _start_phrase_exists,
 )
 
 
 class GenerateFullDslTests(unittest.TestCase):
+    def generate(self, rows, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "rows.json"
+            output = Path(folder) / "interview.dsl"
+            source.write_text(json.dumps({
+                str(i): dict(start=start, end=end, speaker_id=speaker, text=text,
+                             words=[dict(text=text, start=start, end=end)])
+                for i, (start, end, speaker, text) in enumerate(rows)
+            }), encoding="utf8")
+            args = ["generate_full_dsl.py", str(source), "--segment", "main",
+                    "--output", str(output), *flags]
+            with patch.object(sys, "argv", args):
+                self.assertEqual(_main_impl(), 0)
+            return [line.split(" //")[0] for line in output.read_text(encoding="utf8").splitlines()
+                    if line.startswith(("!camera", "$segment"))]
+
+    def test_guest_opens_without_lock_then_wide_closes(self):
+        self.assertEqual(self.generate([
+            (0, 1, 1, "Welcome."), (1, 5, 0, "Thanks for joining."),
+            (5, 5.4, 1, "Yeah."), (5.4, 8, 0, "One more thing."),
+            (8, 10, 1, "Goodbye."),
+        ]), ["!camera speaker_1", "$segmentmain/0", "!camera speaker_0",
+             "$segmentmain/1 slice(-0.250:)", "$segmentmain/2", "$segmentmain/3",
+             "!camera wide", "$segmentmain/4 slice(-0.250:4.000)"])
+
+    def test_short_first_acknowledgment_keeps_first_picture(self):
+        lines = self.generate([(0, .2, 1, "Yeah."), (.2, 6, 0, "A response."),
+                               (6, 9, 0, "Closing.")], "--wide-camera", "room")
+        self.assertEqual(lines[:4], ["!camera speaker_1", "$segmentmain/0",
+                                    "!camera speaker_0", "$segmentmain/1"])
+        self.assertEqual(lines[-2], "!camera room")
+
+    def test_single_row_opens_on_speaker_and_splits_once(self):
+        self.assertEqual(self.generate([(0, 10, 1, "Only speaker.")]),
+                         ["!camera speaker_1", "$segmentmain/0 slice(:8.000)",
+                          "!camera wide", "$segmentmain/0 slice(8.000:12.000)"])
+
+    def test_already_wide_close_needs_no_extra_cut(self):
+        lines = self.generate([(0, 5, 0, "Opening."), (5, 10, 2, "Producer."),
+                               (10, 12, 2, "Closing.")], "--speaker-2-to-wide")
+        self.assertEqual(lines.count("!camera wide"), 1)
+        self.assertEqual(lines[-1], "$segmentmain/2 slice(:4.000)")
+
+    def test_interjection_boundaries_and_reset(self):
+        rows = [Row(i, t, t+d, text, speaker, "") for i, (t, d, text, speaker) in enumerate([
+            (0, 2, "Hello", 0), (8, .85, "YEAH!", 1), (9, .2, "Yep", 0),
+            (10, .25, "Uh—huh", 1), (11, .2, "Right", 2), (12, .2, "OK", 3),
+            (13, .851, "Yeah", 1), (14, .5, "Yeah, yeah.", 0)])]
+        self.assertEqual(_intended_camera(rows, {0:"H", 1:"G", 2:"W", 3:"W"}),
+                         ["H", "H", "H", "H", "H", "W", "G", "H"])
+
     def test_one_brief_acknowledgment_holds_for_any_speaker_id(self) -> None:
         cameras = {0: "speaker_0", 1: "speaker_1", 2: "wide", 3: "wide"}
         cases = [

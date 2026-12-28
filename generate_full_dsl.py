@@ -10,19 +10,12 @@ Example:
 By default this generator:
 - Outputs one `$segmentN/id` line per transcript row
 - Adds `!camera ...` commands based on `speaker_id` (0 -> speaker_0, 1 -> speaker_1)
-- **Open on Ben:** for the first `--open-ben-sec` seconds (default 3), every row overlapping
-  `[0, open)` is forced to `speaker_0` so there is no cut off Ben during that window
-  (row-aligned).
-- **Close on Ben:** for the last `--tail-ben-sec` seconds (default 4) of the timeline
-  (including `--final-shot-tail-sec` past the last transcript word), every overlapping row
-  is forced to `speaker_0` (row-aligned; the first row that intersects that tail window may
-  start earlier, so Ben may begin slightly before the exact cut time if there is no row
-  boundary at T - tail).
+- Opens on the first retained speaker, including a brief acknowledgment.
+- Closes on the configured wide camera for rows overlapping the final four seconds.
 - Applies the core rule: **dense cuts → force wide**
   If there would be more than one camera cut in any rolling window (default 3 seconds), it
   replaces that region with a single `!camera wide` span (sentence-aligned, at least
   `--min-wide-sec`), extending the wide span if another cut would happen within the window.
-  Wide spans are trimmed so they never cover the open-Ben or tail-Ben windows.
 
 Use `--no-cameras` to reproduce the legacy behavior (no `!camera` lines, no wide rule).
 """
@@ -208,20 +201,11 @@ def parse_args() -> argparse.Namespace:
         help="Extend the final shot this many seconds past the last word if possible "
              "(default: 2.0). If media ends sooner, the renderer will naturally stop at EOF.",
     )
+    # Accept old invocations that explicitly disabled the opening lock.
+    parser.add_argument("--open-ben-sec", type=float, choices=[0.0], help=argparse.SUPPRESS)
     parser.add_argument(
-        "--open-ben-sec",
-        type=float,
-        default=3.0,
-        help="Force speaker_0 for every transcript row overlapping [0, N) seconds on the "
-             "timeline (default N=3.0). Set to 0 to disable.",
-    )
-    parser.add_argument(
-        "--tail-ben-sec",
-        type=float,
-        default=4.0,
-        help="Force speaker_0 for rows overlapping the last this many seconds of the "
-             "timeline (uses --final-shot-tail-sec for end time). Default: 4.0. Set to 0 "
-             "to disable.",
+        "--tail-wide-sec", "--tail-ben-sec", type=float, default=4.0,
+        help="Close on wide for rows overlapping the last N seconds (default 4, 0 disables).",
     )
     parser.add_argument(
         "--speaker-2-to-wide",
@@ -1576,7 +1560,7 @@ def _normalize_interjection_text(text: str) -> str:
 
 def _is_brief_interjection_row(r: Row) -> bool:
     dur = max(0.0, float(r.end) - float(r.start))
-    if dur > _BRIEF_INTERJECTION_MAX_SEC:
+    if dur > _BRIEF_INTERJECTION_MAX_SEC + 1e-9:
         return False
 
     t = _normalize_interjection_text(r.text)
@@ -1639,108 +1623,30 @@ def _intended_camera(
     return effective
 
 
-def _timeline_end(rows: List[Row], final_shot_tail_sec: float) -> float:
-    if not rows:
-        return 0.0
-    return float(rows[-1].end) + max(0.0, float(final_shot_tail_sec))
+def _closing_wide_start(pieces: List[Piece], tail_sec: float, extra_sec: float) -> int:
+    """First closing piece, reserving the opener. A single piece is handled separately."""
+    if not pieces or tail_sec <= 0:
+        return len(pieces)
+    end = _piece_abs_end(pieces[-1]) + extra_sec
+    return next((i for i, piece in enumerate(pieces) if i and
+                 _piece_abs_end(piece) > end - tail_sec and _piece_abs_start(piece) < end),
+                len(pieces))
 
 
-def _row_overlaps_interval(r: Row, lo: float, hi: float) -> bool:
-    """True if [r.start, r.end) intersects [lo, hi) on the timeline."""
-    return float(r.start) < float(hi) and float(r.end) > float(lo)
-
-
-def _apply_open_ben_lock(
-    rows: List[Row],
-    cams: List[str],
-    open_sec: float,
-    *,
-    lock_start: float = 0.0,
-) -> None:
-    """Force speaker_0 on every row overlapping [lock_start, lock_start + open_sec)."""
-    if open_sec <= 0.0 or not rows:
+def _close_single_piece(events, piece, wide, tail_sec, extra_sec):
+    """Split only when one continuous row must supply both the opener and the close."""
+    if tail_sec <= 0 or events[0]["cam"] == wide:
         return
-    lo = float(lock_start)
-    hi = lo + float(open_sec)
-    for i, r in enumerate(rows):
-        if _row_overlaps_interval(r, lo, hi):
-            cams[i] = "speaker_0"
-
-
-def _first_row_overlapping_tail(rows: List[Row], t_lo: float, t_hi: float) -> int:
-    """First row index whose [start, end) intersects (t_lo, t_hi) on the timeline."""
-    for i, r in enumerate(rows):
-        if r.end > t_lo and r.start < t_hi:
-            return i
-    return len(rows)
-
-
-def _apply_tail_ben_lock(
-    rows: List[Row], cams: List[str], tail_sec: float, final_shot_tail_sec: float
-) -> None:
-    """Force speaker_0 from the first row that overlaps the last tail_sec of the timeline."""
-    if tail_sec <= 0.0 or not rows:
+    start = _piece_abs_start(piece)
+    end = _piece_abs_end(piece) + extra_sec
+    cut = end - tail_sec
+    if cut <= start:
+        cut = (start + end) / 2
+    if min(cut-start, end-cut) < 1001/24000:
         return
-    t_hi = _timeline_end(rows, final_shot_tail_sec)
-    t_lo = max(0.0, t_hi - float(tail_sec))
-    j = _first_row_overlapping_tail(rows, t_lo, t_hi)
-    for i in range(j, len(rows)):
-        cams[i] = "speaker_0"
-
-
-def _merge_row_spans(spans: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
-    if not spans:
-        return []
-    spans = sorted(spans, key=lambda x: (x[0], x[1]))
-    out: List[Tuple[int, int]] = [spans[0]]
-    for s, e in spans[1:]:
-        ps, pe = out[-1]
-        if s <= pe:
-            out[-1] = (ps, max(pe, e))
-        else:
-            out.append((s, e))
-    return out
-
-
-def _trim_wide_spans_for_ben_locks(
-    rows: List[Row],
-    spans: List[Tuple[int, int]],
-    *,
-    open_sec: float,
-    tail_sec: float,
-    final_shot_tail_sec: float,
-    open_lock_start: float = 0.0,
-) -> List[Tuple[int, int]]:
-    """
-    Remove wide coverage from the open-Ben window [open_lock_start, open_lock_start + open_sec)
-    and from the tail-Ben window [T - tail_sec, T] (row-aligned).
-    """
-    if not spans:
-        return []
-    T_end = _timeline_end(rows, final_shot_tail_sec)
-    t_cut = (
-        max(0.0, T_end - float(tail_sec)) if tail_sec > 0 else float("-inf")
-    )
-    tail_row0 = (
-        _first_row_overlapping_tail(rows, t_cut, T_end) if tail_sec > 0 else len(rows)
-    )
-    open_lo = float(open_lock_start)
-    open_hi = open_lo + float(open_sec)
-    out: List[Tuple[int, int]] = []
-    for s, e in spans:
-        ss, ee = s, e
-        if open_sec > 0:
-            while ss < ee and _row_overlaps_interval(rows[ss], open_lo, open_hi):
-                ss += 1
-        if ss >= ee:
-            continue
-        if tail_sec > 0 and tail_row0 < len(rows):
-            # Wide may not cover any row that overlaps [t_cut, T_end] (tail Ben window).
-            ee = min(ee, tail_row0)
-        if ss >= ee:
-            continue
-        out.append((ss, ee))
-    return _merge_row_spans(out)
+    relative = cut - piece.row.start
+    events.append(dict(events[0], cam=wide, slice_start=relative, closing_split=True))
+    events[0]["slice_end"] = relative
 
 
 def _camera_cut_boundaries(rows: List[Row], cams: List[str]) -> List[Tuple[float, int]]:
@@ -1968,7 +1874,6 @@ def _main_impl() -> int:
     end_cut: Optional[EndPhraseCut] = None
     first_slice_start: Optional[float] = None
     last_slice_end: Optional[float] = None
-    content_start_abs = 0.0
     pause_notes: List[str] = []
     phrase_notes: List[str] = []
     abort_triggered = False
@@ -2022,7 +1927,6 @@ def _main_impl() -> int:
                 )
             rows = start_cut.rows
             first_slice_start = start_cut.first_slice_start
-            content_start_abs = start_cut.content_start_abs
         else:
             shown = " | ".join(start_phrases)
             phrase_notes.append(
@@ -2120,28 +2024,16 @@ def _main_impl() -> int:
 
     piece_rows = [p.row for p in pieces]
     cams = _intended_camera(piece_rows, cam_by_speaker)
-    _apply_open_ben_lock(
-        piece_rows,
-        cams,
-        float(args.open_ben_sec),
-        lock_start=content_start_abs,
-    )
-    _apply_tail_ben_lock(
-        piece_rows, cams, float(args.tail_ben_sec), float(args.final_shot_tail_sec)
-    )
+    extra_sec = (max(0.0, float(args.final_shot_tail_sec))
+                 if pieces and pieces[-1].slice_end is None and last_slice_end is None else 0.0)
+    closing = _closing_wide_start(pieces, args.tail_wide_sec, extra_sec)
+    for i in range(closing, len(cams)):
+        cams[i] = args.wide_camera
     spans = _find_wide_spans(
         piece_rows,
         cams,
         window_sec=float(args.cut_window_sec),
         min_wide_sec=float(args.min_wide_sec),
-    )
-    spans = _trim_wide_spans_for_ben_locks(
-        piece_rows,
-        spans,
-        open_sec=float(args.open_ben_sec),
-        tail_sec=float(args.tail_ben_sec),
-        final_shot_tail_sec=float(args.final_shot_tail_sec),
-        open_lock_start=content_start_abs,
     )
     override_map = _spans_to_override_map(spans)
 
@@ -2183,6 +2075,13 @@ def _main_impl() -> int:
         notes=pause_notes,
     )
 
+    # A resume inside the closing window must not switch away from wide.
+    for ev in events:
+        if ev["piece_i"] >= closing:
+            ev["cam"] = args.wide_camera
+    if len(pieces) == 1:
+        _close_single_piece(events, pieces[0], args.wide_camera, args.tail_wide_sec, extra_sec)
+
     camera_switch_offset_ms = (
         0.0 if args.no_camera_switch_offset else float(args.camera_switch_offset_ms)
     )
@@ -2203,7 +2102,11 @@ def _main_impl() -> int:
     )
     for ev, off in zip(events, offset_events):
         piece = pieces[int(ev["piece_i"])]
-        if piece.seam_after_pause or ev.get("pause_hold") or ev.get("after_pause_hold"):
+        if ev.get("closing_split") or piece.seam_after_pause or ev.get("pause_hold") or ev.get("after_pause_hold"):
+            continue
+        # A short opening acknowledgment still gets its first picture.
+        if (len(events) > 1 and ev is events[1] and ev["cam"] != events[0]["cam"]
+                and _event_abs_start(piece, off) < _piece_abs_start(pieces[0]) + 1001/24000):
             continue
         ev["slice_start"] = off.get("slice_start")
         ev["slice_end"] = off.get("slice_end")
@@ -2243,9 +2146,8 @@ def _main_impl() -> int:
     for note in phrase_notes:
         lines.append(f"// {note}")
     lines.append(
-        f"// Open: first {float(args.open_ben_sec):.1f}s on speaker_0 (no cuts off Ben before then); "
-        f"tail: last {float(args.tail_ben_sec):.1f}s on speaker_0 (timeline includes "
-        f"{float(args.final_shot_tail_sec):.1f}s final-shot tail)"
+        f"// Open on first retained speaker; close on {args.wide_camera} "
+        f"for last {args.tail_wide_sec:.1f}s (row-aligned, includes {extra_sec:.1f}s tail)"
     )
     lines.append(
         f"// Wide rule: if >1 camera cut in {float(args.cut_window_sec):.1f}s, force !camera {args.wide_camera} "
