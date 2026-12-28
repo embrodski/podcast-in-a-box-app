@@ -1854,7 +1854,7 @@ def render_all_cams(dsl_file: str, output_file: str, dry_run: bool = False,
                     skip_clips: int = 0, limit_clips: Optional[int] = None,
                     max_seconds: Optional[float] = None,
                     debug: bool = False,
-                    num_workers: int = 8, margin: float = 0.0):
+                    num_workers: int = 8, margin: float = 0.0, *, parsed_commands=None):
     """
     Render separate output files for each camera feed.
 
@@ -1871,6 +1871,7 @@ def render_all_cams(dsl_file: str, output_file: str, dry_run: bool = False,
     """
     from .parser import parse_dsl_file
     from .commands import CameraCommand, SegmentCommand
+    from .content_cut import ContentCutError, is_editor_export
     import os
 
     print(f"\n{'='*70}")
@@ -1880,7 +1881,9 @@ def render_all_cams(dsl_file: str, output_file: str, dry_run: bool = False,
 
     # Parse DSL file
     print("Parsing DSL file...")
-    commands = parse_dsl_file(dsl_file)
+    commands = parse_dsl_file(dsl_file) if parsed_commands is None else parsed_commands
+    if is_editor_export(commands):
+        raise ContentCutError("--render-all-cams would replace the transcript editor's camera decisions")
     print(f"Found {len(commands)} commands\n")
     _run_dsl_sanity_check(dsl_file)
 
@@ -1959,15 +1962,35 @@ def render_dsl(dsl_file: str, output_file: str, dry_run: bool = False, auto_cuts
                skip_clips: int = 0, limit_clips: Optional[int] = None,
                max_seconds: Optional[float] = None,
                debug: bool = False,
-               num_workers: int = 8, margin: float = 0.0):
+               num_workers: int = 8, margin: float = 0.0, *, parsed_commands=None):
     """Render a DSL file to video"""
     from .parser import parse_dsl_file
+    from .content_cut import ContentCutError, build_content_plan, is_editor_export
 
     # Parse DSL
     print("Parsing DSL file...")
-    commands = parse_dsl_file(dsl_file)
+    commands = parse_dsl_file(dsl_file) if parsed_commands is None else parsed_commands
     print(f"Found {len(commands)} commands\n")
     _run_dsl_sanity_check(dsl_file)
+    if is_editor_export(commands):
+        if auto_cuts or auto_cuts_legacy:
+            raise ContentCutError("--auto-cuts would replace the transcript editor's camera decisions")
+        if skip_clips or limit_clips is not None or max_seconds is not None:
+            raise ContentCutError("Partial render flags are unsupported for protected transcript-editor cuts")
+        if margin != 0:
+            raise ContentCutError("Transcript-editor cuts require --margin 0")
+        from .content_render import render_content_plan
+
+        text = None
+        if dsl_file != "-":
+            with open(dsl_file, encoding="utf-8-sig") as file:
+                text = file.read()
+        plan = build_content_plan(commands, dsl_text=text)
+        render_content_plan(
+            plan, output_file, dry_run=dry_run, workers=num_workers,
+            downscale=os.environ.get(VIDEO_DOWNSCALE_4K_ENV) == "1",
+        )
+        return
 
     # Apply auto-cuts if requested
     if auto_cuts:

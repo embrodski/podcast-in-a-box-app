@@ -29,6 +29,7 @@ for _p in (_REPO_ROOT, _SRC):
 
 from podcast_dsl.commands import (
     CameraCommand,
+    ContentCutCommand,
     CutCommand,
     OpeningPrerollCommand,
     SegmentCommand,
@@ -52,6 +53,7 @@ def _parse_dsl_commands(filepath: Path) -> list:
             try:
                 cmd = parse_dsl_line(line)
                 if cmd:
+                    cmd.line_number = line_num
                     commands.append(cmd)
             except Exception as e:
                 raise ValueError(f"Error parsing line {line_num}: {e}") from e
@@ -83,6 +85,8 @@ def _commands_to_subclips(
     pending_shorten_join = False
 
     for cmd in commands:
+        if isinstance(cmd, ContentCutCommand):
+            raise ValueError(f"line {cmd.line_number}: cannot rewrite protected !content-cut boundaries")
         if isinstance(cmd, ShortenJoinCommand):
             pending_shorten_join = True
             continue

@@ -2,10 +2,13 @@
 DSL command classes representing different types of commands.
 """
 
+from dataclasses import dataclass
+from decimal import Decimal
+
 
 class DSLCommand:
     """Base class for commands or segments in the DSL"""
-    pass
+    line_number: int | None = None
 
 
 class CameraCommand(DSLCommand):
@@ -118,3 +121,12 @@ class PauseFlagCommand(DSLCommand):
 
     def __repr__(self):
         return "PauseFlagCommand()"
+
+
+@dataclass
+class ContentCutCommand(DSLCommand):
+    """Protected master-clock boundaries; None means START or END respectively."""
+
+    outgoing: Decimal | None
+    incoming: Decimal | None
+    fade_ms: Decimal

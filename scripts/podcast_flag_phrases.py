@@ -306,12 +306,15 @@ def scan_dsl_flag_markers(
         PauseFlagCommand,
         SegmentCommand,
     )
+    from podcast_dsl.content_cut import is_editor_export
     from podcast_dsl.parser import parse_dsl_file
 
     phrases = list(flag_phrases or flag_phrases_from_gates_or_defaults())
 
     _ensure_podcast_dsl_env(temp_dir)
     commands = parse_dsl_file(str(dsl_path))
+    if is_editor_export(commands):
+        raise ValueError("Transcript-editor exports use the editor's retimed transcript and marker reports")
 
     cut_before_ms = 0.0
     cut_after_ms = 0.0

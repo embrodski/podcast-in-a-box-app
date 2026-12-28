@@ -37,6 +37,8 @@ def parse_dsl_line(line):
 
     # Handle special commands that add time
     if line.startswith('!'):
+        if line.split()[:1] == ["!content-cut"]:
+            raise ValueError("Use the transcript editor's retimed transcript for !content-cut exports")
         # !fade to black 200 / !fade from black 200 - adds 200ms each
         fade_match = re.match(r'!fade\s+(?:to|from)\s+black\s+(\d+)', line)
         if fade_match:

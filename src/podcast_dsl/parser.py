@@ -6,6 +6,8 @@ Format:
   !camera wide                    // Switch to this camera
   !cut 50 50                      // Set padding before/after cuts
   !shorten-join [20 20]           // Next join: overlap padding + audio crossfade (ms)
+  !content-cut 3.799 4.108 20     // Delete master time [OUT, IN); blend retained audio (ms)
+  !content-cut START 0 0          // Protected outer edge (or !content-cut 12 END 0)
   !opening 1000                   // Start first content clip/group this many ms early
   !volume 1.2                     // Set main audio volume (1.0 = 100%)
   !pause-flag                      // Pause-seam marker (reporting only)
@@ -21,7 +23,9 @@ Lines starting with ! are commands.
 Audio speed: 1.0 = normal, <1.0 = slower/deeper, >1.0 = faster/higher
 """
 
+import re
 import sys
+from decimal import Decimal
 from typing import List, Optional
 
 from .commands import (
@@ -37,7 +41,30 @@ from .commands import (
     VolumeCommand,
     ShortenJoinCommand,
     PauseFlagCommand,
+    ContentCutCommand,
 )
+
+
+def _parse_content_cut(parts: list[str], line: str) -> ContentCutCommand:
+    if len(parts) != 4:
+        raise ValueError(f"Expected '!content-cut OUT IN FADE_MS': {line}")
+
+    def decimal(token: str) -> Decimal:
+        if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", token):
+            raise ValueError(f"!content-cut requires nonnegative decimal numbers: {line}")
+        return Decimal(token)
+
+    outgoing = None if parts[1] == "START" else decimal(parts[1])
+    incoming = None if parts[2] == "END" else decimal(parts[2])
+    fade = decimal(parts[3])
+    if outgoing is None and incoming is None:
+        raise ValueError(f"!content-cut START and END require separate commands: {line}")
+    if outgoing is None or incoming is None:
+        if fade != 0:
+            raise ValueError(f"!content-cut START or END requires zero fade: {line}")
+    elif outgoing >= incoming:
+        raise ValueError(f"!content-cut requires OUT < IN: {line}")
+    return ContentCutCommand(outgoing, incoming, fade)
 
 
 def parse_dsl_line(line: str) -> Optional[DSLCommand]:
@@ -70,7 +97,6 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
         segment_spec = line[1:].strip()
 
         # Parse slice notation: $segment2/0 slice(1:-3)
-        import re
         slice_match = re.search(r'slice\(([^:]*):([^)]*)\)', segment_spec)
 
         if slice_match:
@@ -84,7 +110,10 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
             slice_start = float(start_str) if start_str else None
             slice_end = float(end_str) if end_str else None
 
-            return SegmentCommand(segment_id, comment, slice_start, slice_end)
+            cmd = SegmentCommand(segment_id, comment, slice_start, slice_end)
+            # Preserve the exported decimal precision for sample-accurate binding.
+            cmd.slice_tokens = (start_str, end_str)
+            return cmd
         else:
             segment_id = segment_spec
             return SegmentCommand(segment_id, comment)
@@ -177,7 +206,6 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
         elif command_type == 'audio':
             # Support: !audio "/path/to/file.mp3" [volume] [speed]
             # Need to parse quoted path and optional volume and speed
-            import re
             import os
 
             # Match quoted string and optional volume and speed
@@ -235,34 +263,37 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
                 raise ValueError(f"Pause-flag format: '!pause-flag': {line}")
             return PauseFlagCommand()
 
+        elif command_type == 'content-cut':
+            return _parse_content_cut(parts, line)
+
         else:
             raise ValueError(f"Unknown command type: {command_type}")
 
     raise ValueError(f"Invalid line format: {line}")
 
 
-def parse_dsl_file(filepath: str) -> List[DSLCommand]:
-    """Parse a DSL file and return list of commands"""
+def _parse_lines(lines) -> List[DSLCommand]:
     commands = []
-
-    # Support stdin if filepath is "-"
-    if filepath == "-":
-        f = sys.stdin
-        for line_num, line in enumerate(f, 1):
-            try:
-                cmd = parse_dsl_line(line)
-                if cmd:
-                    commands.append(cmd)
-            except Exception as e:
-                raise ValueError(f"Error parsing line {line_num}: {e}")
-    else:
-        with open(filepath, 'r') as f:
-            for line_num, line in enumerate(f, 1):
-                try:
-                    cmd = parse_dsl_line(line)
-                    if cmd:
-                        commands.append(cmd)
-                except Exception as e:
-                    raise ValueError(f"Error parsing line {line_num}: {e}")
-
+    for line_num, line in enumerate(lines, 1):
+        try:
+            cmd = parse_dsl_line(line)
+            if cmd is not None:
+                cmd.line_number = line_num
+                commands.append(cmd)
+        except ValueError as exc:
+            raise ValueError(f"Error parsing line {line_num}: {exc}") from exc
     return commands
+
+
+def parse_dsl_file(filepath: str) -> List[DSLCommand]:
+    """Parse DSL from a file or stdin, preserving source line numbers."""
+    if filepath == "-":
+        return _parse_lines(sys.stdin)
+    try:
+        with open(filepath, encoding="utf-8-sig") as file:
+            lines = file.readlines()
+    except UnicodeDecodeError:
+        # Older Windows tools could write DSL using the system code page.
+        with open(filepath) as file:
+            lines = file.readlines()
+    return _parse_lines(lines)

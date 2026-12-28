@@ -256,6 +256,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         return 2
 
     base_text = _read_text(base_dsl)
+    if any(_strip_inline_comment(line).lstrip().split()[:1] == ["!content-cut"]
+           for line in base_text.splitlines()):
+        print("Error: massive render would replace the transcript editor's camera decisions.", file=sys.stderr)
+        return 2
 
     specs = variant_specs_for_dsl(
         base_text,

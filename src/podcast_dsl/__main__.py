@@ -37,6 +37,9 @@ Examples:
   # Dry run (calculate duration without rendering)
   python -m podcast_dsl segment_2_test.dsl --dry-run
 
+  # Transcript-editor export (keeps explicit camera decisions and !content-cut joins)
+  python -m podcast_dsl "Edited Interview.dsl" --segments-file segments.json -o edited.mp4
+
   # Auto-generate camera cuts based on speaker
   python -m podcast_dsl segment_2_test.dsl --auto-cuts -o output.mp4
 
@@ -159,12 +162,23 @@ Examples:
         load_segments_overlay(segments_path)
         os.environ[SEGMENTS_FILE_ENV] = str(Path(segments_path).resolve())
 
+    from .content_cut import is_editor_export
+    from .parser import parse_dsl_file
+
+    try:
+        commands = parse_dsl_file(args.dsl_file)
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+    editor_export = is_editor_export(commands)
+    if editor_export and (args.massive or args.render_all_cams):
+        parser.error("--massive and --render-all-cams cannot replace an editor export's camera plan")
+
     # Render all cams mode takes precedence
     if args.render_all_cams:
         from .video_renderer import render_all_cams
         render_all_cams(args.dsl_file, args.output, dry_run=args.dry_run,
                        skip_clips=args.skip, limit_clips=args.limit, max_seconds=args.max_seconds, debug=args.debug,
-                       num_workers=args.workers, margin=args.margin)
+                       num_workers=args.workers, margin=args.margin, parsed_commands=commands)
     else:
         def _do_render():
             render_dsl(
@@ -179,7 +193,16 @@ Examples:
                 debug=args.debug,
                 num_workers=args.workers,
                 margin=args.margin,
+                parsed_commands=commands,
             )
+
+        if editor_export:
+            # The editor owns retry and publication; never delete its output on validation failure.
+            try:
+                _do_render()
+            except (OSError, ValueError) as exc:
+                parser.exit(1, f"Error: {exc}\n")
+            return
 
         try:
             _do_render()

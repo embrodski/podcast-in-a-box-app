@@ -17,7 +17,8 @@ from .commands import (
     FadeToBlackCommand,
     FadeFromBlackCommand,
     BlackCommand,
-    SegmentCommand
+    SegmentCommand,
+    ContentCutCommand,
 )
 
 # Export parser functions
@@ -60,6 +61,7 @@ __all__ = [
     'FadeFromBlackCommand',
     'BlackCommand',
     'SegmentCommand',
+    'ContentCutCommand',
 
     # Parser
     'parse_dsl_line',
