@@ -49,6 +49,8 @@ def force_single_camera_dsl_text(dsl_text: str, camera: str) -> str:
     kept: List[str] = []
     for raw in lines:
         stripped = _strip_inline_comment(raw).strip()
+        if stripped.startswith("!content-cut"):
+            raise ValueError("Cannot force cameras on a content-cut timeline")
         if stripped.startswith("!camera "):
             continue
         kept.append(raw)

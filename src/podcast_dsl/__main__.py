@@ -26,6 +26,7 @@ def main():
         description='Render podcast videos using DSL',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Content cuts: !content-cut OUT IN FADE_MS, !content-cut START IN 0, !content-cut OUT END 0
 Examples:
   # Render from file
   python -m podcast_dsl segment_2_test.dsl -o output.mp4
@@ -159,6 +160,12 @@ Examples:
         load_segments_overlay(segments_path)
         os.environ[SEGMENTS_FILE_ENV] = str(Path(segments_path).resolve())
 
+    if args.massive:
+        from .parser import parse_dsl_file
+        from .content_cut import uses_editor_timeline
+        if uses_editor_timeline(parse_dsl_file(args.dsl_file)):
+            parser.error("Editor timeline cannot be rewritten by --massive")
+
     # Render all cams mode takes precedence
     if args.render_all_cams:
         from .video_renderer import render_all_cams
@@ -183,7 +190,11 @@ Examples:
 
         try:
             _do_render()
+        except (ValueError, FileExistsError) as exc:
+            parser.error(str(exc))
         except BaseException as exc:
+            if args.dsl_file == '-':
+                raise
             # Default behavior: loudly surface crashes, then try one clean rerender from scratch.
             #
             # This is intentionally conservative (only one retry) to avoid infinite loops for

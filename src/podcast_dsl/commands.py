@@ -3,9 +3,20 @@ DSL command classes representing different types of commands.
 """
 
 
+from dataclasses import dataclass
+from fractions import Fraction
+
+
 class DSLCommand:
     """Base class for commands or segments in the DSL"""
     pass
+
+
+@dataclass
+class ContentCutCommand(DSLCommand):
+    outgoing: Fraction | None
+    incoming: Fraction | None
+    fade_ms: Fraction
 
 
 class CameraCommand(DSLCommand):

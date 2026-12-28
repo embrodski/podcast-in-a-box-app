@@ -50,6 +50,8 @@ def _parse_dsl_commands(filepath: Path) -> list:
     with filepath.open(encoding="utf-8") as f:
         for line_num, line in enumerate(f, 1):
             try:
+                if line.lstrip().startswith("!content-cut"):
+                    raise ValueError("Cannot shorten a finalized content-cut timeline")
                 cmd = parse_dsl_line(line)
                 if cmd:
                     commands.append(cmd)

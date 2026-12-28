@@ -6,6 +6,7 @@ Format:
   !camera wide                    // Switch to this camera
   !cut 50 50                      // Set padding before/after cuts
   !shorten-join [20 20]           // Next join: overlap padding + audio crossfade (ms)
+  !content-cut OUT IN FADE_MS     // Absolute master seconds, START/END at edges
   !opening 1000                   // Start first content clip/group this many ms early
   !volume 1.2                     // Set main audio volume (1.0 = 100%)
   !pause-flag                      // Pause-seam marker (reporting only)
@@ -25,7 +26,7 @@ import sys
 from typing import List, Optional
 
 from .commands import (
-    DSLCommand,
+    DSLCommand, ContentCutCommand,
     CameraCommand,
     CutCommand,
     OpeningPrerollCommand,
@@ -84,7 +85,9 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
             slice_start = float(start_str) if start_str else None
             slice_end = float(end_str) if end_str else None
 
-            return SegmentCommand(segment_id, comment, slice_start, slice_end)
+            cmd = SegmentCommand(segment_id, comment, slice_start, slice_end)
+            cmd.slice_tokens = (start_str, end_str)
+            return cmd
         else:
             segment_id = segment_spec
             return SegmentCommand(segment_id, comment)
@@ -98,6 +101,27 @@ def parse_dsl_line(line: str) -> Optional[DSLCommand]:
             raise ValueError(f"Empty command: {line}")
 
         command_type = parts[0]
+
+        if command_type == 'content-cut':
+            from fractions import Fraction
+            import re
+
+            def number(value):
+                if not re.fullmatch(r'[0-9]+(?:[.][0-9]+)?', value):
+                    raise ValueError(f"Expected nonnegative decimal in {line}")
+                return Fraction(value)
+
+            if len(parts) != 4:
+                raise ValueError(f"Expected !content-cut OUT IN FADE_MS: {line}")
+            left = None if parts[1] == "START" else number(parts[1])
+            right = None if parts[2] == "END" else number(parts[2])
+            fade = number(parts[3])
+            if left is None or right is None:
+                if left == right or fade:
+                    raise ValueError(f"Use only one endpoint and zero fade: {line}")
+            elif left >= right:
+                raise ValueError(f"Expected OUT < IN: {line}")
+            return ContentCutCommand(left, right, fade)
 
         if command_type == 'camera':
             if len(parts) != 2:
@@ -252,15 +276,17 @@ def parse_dsl_file(filepath: str) -> List[DSLCommand]:
             try:
                 cmd = parse_dsl_line(line)
                 if cmd:
+                    cmd.line_number, cmd.source_line = line_num, line.strip()
                     commands.append(cmd)
             except Exception as e:
                 raise ValueError(f"Error parsing line {line_num}: {e}")
     else:
-        with open(filepath, 'r') as f:
+        with open(filepath, 'r', encoding='utf-8-sig') as f:
             for line_num, line in enumerate(f, 1):
                 try:
                     cmd = parse_dsl_line(line)
                     if cmd:
+                        cmd.line_number, cmd.source_line = line_num, line.strip()
                         commands.append(cmd)
                 except Exception as e:
                     raise ValueError(f"Error parsing line {line_num}: {e}")

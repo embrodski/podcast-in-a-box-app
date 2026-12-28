@@ -10,7 +10,7 @@ from .config import SEGMENT_CONFIG, get_segment_config, has_segment_config, load
 
 # Export command classes
 from .commands import (
-    DSLCommand,
+    DSLCommand, ContentCutCommand,
     CameraCommand,
     CutCommand,
     OpeningPrerollCommand,
@@ -52,7 +52,7 @@ __all__ = [
     'load_segments_overlay',
 
     # Commands
-    'DSLCommand',
+    'DSLCommand', 'ContentCutCommand',
     'CameraCommand',
     'CutCommand',
     'OpeningPrerollCommand',

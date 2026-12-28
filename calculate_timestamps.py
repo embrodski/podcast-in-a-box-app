@@ -35,6 +35,8 @@ def parse_dsl_line(line):
     if not line or line.startswith('#'):
         return None
 
+    if line.startswith('!content-cut'):
+        raise ValueError("Use podcast_dsl --dry-run for content-cut timestamps")
     # Handle special commands that add time
     if line.startswith('!'):
         # !fade to black 200 / !fade from black 200 - adds 200ms each

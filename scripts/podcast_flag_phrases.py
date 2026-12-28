@@ -312,6 +312,9 @@ def scan_dsl_flag_markers(
 
     _ensure_podcast_dsl_env(temp_dir)
     commands = parse_dsl_file(str(dsl_path))
+    from podcast_dsl.commands import ContentCutCommand
+    if any(isinstance(cmd, ContentCutCommand) for cmd in commands):
+        raise ValueError("Legacy phrase timestamps cannot represent content cuts")
 
     cut_before_ms = 0.0
     cut_after_ms = 0.0

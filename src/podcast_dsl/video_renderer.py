@@ -1884,6 +1884,10 @@ def render_all_cams(dsl_file: str, output_file: str, dry_run: bool = False,
     print(f"Found {len(commands)} commands\n")
     _run_dsl_sanity_check(dsl_file)
 
+    from .content_cut import uses_editor_timeline
+    if uses_editor_timeline(commands):
+        raise ValueError("Editor timeline cannot be rewritten by --render-all-cams")
+
     # Extract all segment IDs to determine available cameras
     segment_ids = []
     for cmd in commands:
@@ -1967,6 +1971,11 @@ def render_dsl(dsl_file: str, output_file: str, dry_run: bool = False, auto_cuts
     print("Parsing DSL file...")
     commands = parse_dsl_file(dsl_file)
     print(f"Found {len(commands)} commands\n")
+    from .content_cut import uses_editor_timeline, render_editor
+    if uses_editor_timeline(commands):
+        if auto_cuts or skip_clips or limit_clips is not None or max_seconds is not None or margin:
+            raise ValueError("Editor timeline requires full render, no auto cuts and zero margin")
+        return render_editor(commands, output_file, dry_run)
     _run_dsl_sanity_check(dsl_file)
 
     # Apply auto-cuts if requested
