@@ -50,15 +50,16 @@ class ContentCut(unittest.TestCase):
         self.rows[i] = dict(start=lo/48000,end=hi/48000,text='',speaker=cam,
                             editor_source_samples=[lo,hi])
 
-    def run_cli(self, dry=False, stdin=False, valid=True, embedded=False):
+    def run_cli(self, dry=False, stdin=False, valid=True, embedded=False, reuse=True, size=None):
         dsl = self.root/'Edited Interview.dsl'
         dsl.write_text('\n'.join(self.lines),encoding='utf8')
         transcript = self.root/'PIAB Transcript.json'
         transcript.write_text(json.dumps(self.rows))
         cfg = self.root/'segments.json'
         cfg.write_text(json.dumps(dict(main=dict(audio_file=str(self.master),audio_offset=0,
-            use_video_embedded_audio=embedded,enable_color_match=False,
-            video_files=self.cams,transcript_file=str(transcript)))))
+            use_video_embedded_audio=embedded,enable_color_match=False,editor_reuse_decoder=reuse,
+            video_files=self.cams,transcript_file=str(transcript),
+            **({'editor_output_size':size} if size is not None else {})))))
         r = subprocess.run([sys.executable,'-B','-m','podcast_dsl','-' if stdin else str(dsl),
             '-o',str(self.out),'--segments-file',str(cfg),'--margin','0','--workers','1']
             + (['--dry-run'] if dry else []),cwd=SRC,text=True,input=dsl.read_text(),capture_output=True)
@@ -72,6 +73,90 @@ class ContentCut(unittest.TestCase):
         audio = np.frombuffer(get('-ac','1','-f','s16le'),'<i2')
         print('decoded',len(pixels),float(duration(probe(self.out,'a'))),pixels.max(),abs(audio.astype(int)).max())
         return pixels,audio
+
+    def test_editor_output_resolution(self):
+        self.media(1,[('wide','blue',0)])
+        self.piece('wide',0,48000)
+        self.run_cli(dry=True,size=[0,720],valid=False)
+        self.assertIn('Picture size: 1920x1080', self.run_cli(dry=True,size=[1920,1080]))
+        self.run_cli(size=[1280,720])
+        stream=probe(self.out,'v')
+        self.assertEqual((stream['width'],stream['height']),(1280,720))
+
+    def test_decoder_boundaries(self):
+        from dataclasses import replace
+        from podcast_dsl.content_cut import Shot, decoder_runs
+        a=Shot('wide',0,24,Q(0),0,23)
+        b=Shot('wide',24,48,Q(1,2),36,59)
+        self.assertEqual(list(decoder_runs([a,b],True)),[[a,b]])
+        self.assertEqual(list(decoder_runs([a,b],False)),[[a],[b]])
+        for other in [replace(b,source=Q(501,1000)),replace(b,camera='a'),
+                      replace(b,times=[Q(1)]),replace(b,low=23),
+                      replace(b,source=Q(-1)),replace(b,first=25)]:
+            self.assertEqual(list(decoder_runs([a,other],True)),[[a],[other]])
+
+    def test_breaths(self):
+        from types import SimpleNamespace
+        from podcast_dsl.content_cut import breath_plan, reduce_breaths
+        spans=[SimpleNamespace(start=0,end=10000,fade=0),
+               SimpleNamespace(start=20000,end=30000,fade=960)]
+        path=self.root/'Breath Reduction.json'
+        def read(*pairs):
+            path.write_text(json.dumps(dict(version=1,sample_rate=48000,reduction_db=20,ramp_ms=10,
+                intervals=[dict(start=a,end=b) for a,b in pairs])))
+            return breath_plan(path,spans,48000)
+        for pair in [(8400,9500),(9000,22000),(20000,23000),(-1,2000),(100,150)]:
+            with self.assertRaises(ValueError):
+                read(pair)
+        with self.assertRaises(ValueError):
+            read((0,5000),(3000,7000))
+        src=np.ones((31000,2),dtype='<f4')
+        reduce_breaths(src,read((22000,27000)),100,48000)
+        np.testing.assert_array_equal(src[:22101],1)
+        np.testing.assert_array_equal(src[27099:],1)
+        np.testing.assert_allclose(src[22580:26620],.1)
+        self.assertTrue((np.diff(src[22100:22580,0])<=0).all())
+        self.assertTrue((np.diff(src[26620:27100,0])>=0).all())
+
+    def test_short_same_camera_cuts(self):
+        self.media(4,[('wide','black',0)],markers=[(1,1.25,1000),(2,2.25,1300)])
+        self.piece('wide',0,48000)
+        self.lines.append('!content-cut 1 1.25 20')
+        self.piece('wide',60000,96000)
+        self.lines.append('!content-cut 2 2.25 0')
+        self.piece('wide',108000,192000)
+        self.assertIn('Video decoders: 1 for 3 shots',self.run_cli())
+        frames,audio=self.decode()
+        self.assertLessEqual(frames.max(),45)
+        self.assertLessEqual(abs(audio.astype(int)).max(),300)
+        self.out=self.root/'separate.mp4'
+        self.assertIn('Video decoders: 3 for 3 shots',self.run_cli(reuse=False))
+        separate,track=self.decode()
+        np.testing.assert_array_equal(frames,separate)
+        np.testing.assert_array_equal(audio,track)
+
+    def test_delivery_resamples_complete_mix_once(self):
+        self.media(3,[('wide','black',0)])
+        self.piece('wide',0,48000)
+        self.lines.append('!content-cut 1 2 20')
+        self.piece('wide',96000,144000)
+        for rate in (44100,96000):
+            with self.subTest(rate=rate):
+                self.out=self.root/f'{rate}.mp4'
+                with wave.open(str(self.master),'wb') as w:
+                    w.setparams((1,2,rate,3*rate,'NONE',''))
+                    w.writeframes(bytes(6*rate))
+                self.rows['0']['editor_source_samples']=[0,rate]
+                self.rows['1']['editor_source_samples']=[2*rate,3*rate-7]
+                self.rows['1']['end']=(3*rate-7)/rate
+                count=2*rate-rate//50-7
+                target=nearest(Q(count*48000,rate))
+                log=self.run_cli()
+                self.assertIn(f'Audio samples: {count};',log)
+                self.assertIn(f'Delivery audio: {target} samples at 48000 Hz',log)
+                audio=probe(self.out,'a')
+                self.assertEqual(int(audio['sample_rate']),48000)
+                self.assertLessEqual(abs(duration(audio)*48000-target),1)
 
     def test_probe(self):
         self.media(3,[('wide','black',0)],markers=[(1,2,1000)])
@@ -217,6 +302,19 @@ class ContentCut(unittest.TestCase):
             self.assertEqual(len(y),96000-ms*48)
             self.assertEqual(y[48000],6000)
             self.assertAlmostEqual(y[47520],9000 if ms else 12000,delta=.01)
+            tapered = folder/'tapered'
+            tapered.mkdir()
+            assemble(tapered,self.master,probe(self.master,'a'),spans,0,[],144)
+            z = np.fromfile(tapered/'master.f32','<f4')*32768
+            self.assertEqual(len(z),len(y))
+            if ms:
+                np.testing.assert_array_equal(z,y)
+            else:
+                gain = .5-.5*np.cos(np.linspace(0,np.pi,144))
+                np.testing.assert_array_equal(z[:47856],y[:47856])
+                np.testing.assert_allclose(z[47856:48000],12000*gain[::-1],atol=.002)
+                np.testing.assert_allclose(z[48000:48144],6000*gain,atol=.002)
+                np.testing.assert_array_equal(z[48144:],y[48144:])
 
     def test_invalid_before_output(self):
         self.media(3,[('wide','black',0)])

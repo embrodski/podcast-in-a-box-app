@@ -13,6 +13,7 @@ from .clip_processing import parse_segment_id
 from .config import get_segment_config, segment_uses_embedded_audio
 
 FPS = Q(24000, 1001)
+DELIVERY_RATE = 48000
 
 
 def nearest(x):
@@ -74,6 +75,9 @@ class Span:
     origin: int = 0
     stop: int = 0
     frame: int = 0
+    hold: int = 0
+    pad: int = 0
+    room: int | None = None
 
     @property
     def start(self):
@@ -93,6 +97,8 @@ class Shot:
     low: int
     high: int
     times: list = field(default_factory=list)
+    head_hold: int = 0
+    tail_hold: int = 0
 
 
 def bind(commands, key, rows, rate):
@@ -202,6 +208,29 @@ def bind(commands, key, rows, rate):
     return spans, timed
 
 
+def apply_pacing(spans, rate, rows):
+    """Verify each requested insertion against the original DSL before moving clocks."""
+    pending = {}
+    for i, out, incoming, count, pad, room in rows:
+        if (any(type(v) is not int for v in (i,out,incoming,count,pad))
+                or i in pending or not 0 < i < len(spans) or count not in (1,2)
+                or spans[i-1].end != out or spans[i].start != incoming
+                or room is not None and (type(room) is not int or room < 0)):
+            raise ValueError("Invalid editor pacing instruction")
+        pending[i] = count,pad,room
+    extra = shift = 0
+    for i,span in enumerate(spans):
+        span.hold,span.pad,span.room = pending.get(i,(0,0,None))
+        span.frame += extra + span.hold//2
+        extra += span.hold
+        expected = nearest(Q(extra*rate)/FPS)
+        if span.pad != expected-shift or (span.pad and span.pad <= span.fade):
+            raise ValueError("Editor pacing does not match output frame rate")
+        shift = expected
+        span.origin += shift
+        span.stop += shift
+
+
 def pictures(spans, rate, config):
     shots, streams = [], {}
     total = ceil(spans[-1].stop*FPS/rate)
@@ -253,6 +282,12 @@ def pictures(spans, rate, config):
                 shots.append(Shot(p.camera,first,last,source,0,len(times)-1,times))
             else:
                 shots.append(Shot(p.camera, first, last, source, ceil(low*fps), ceil(high*fps)-1))
+            if j==0:
+                shots[-1].head_hold=span.hold-span.hold//2
+            if j==len(starts)-1 and i+1<len(spans):
+                shots[-1].tail_hold=spans[i+1].hold//2
+            if shots[-1].head_hold+shots[-1].tail_hold >= last-first:
+                fail(p.cmd,"No retained frame available for pacing")
     return shots, streams
 
 def ff(*args):
@@ -265,7 +300,72 @@ def blend(left, right):
     return left*(1-weight) + right*weight
 
 
-def assemble(folder, audio, stream, spans, shift, overlays):
+def paced_blend(left, right, room, rate):
+    """Replace the overlap with separate fades around the extra room samples."""
+    import numpy as np
+    fade=len(left)
+    if not fade:
+        return room
+    f=min(fade,max(1,rate//100))
+    if len(right)!=fade or len(room)<=2*fade:
+        raise ValueError("Inconsistent pacing handles")
+    return np.concatenate((left[:-f],blend(left[-f:],room[:f]),
+                           room[f:len(room)-2*fade+f],
+                           blend(room[len(room)-2*fade+f:len(room)-2*fade+2*f],right[:f]),right[f:]))
+
+
+def write_body(dest, body, head, tail, ramp):
+    """Taper retained samples in place on the timeline, outside all overlaps."""
+    import numpy as np
+    n = min(ramp, len(body) // (int(head) + int(tail))) if head or tail else 0
+    if n < 2:
+        body.tofile(dest)
+        return
+    gain = (.5 - .5 * np.cos(np.linspace(0, np.pi, n))).astype('<f4')[:, None]
+    if head:
+        (body[:n] * gain).tofile(dest)
+    body[n if head else 0:len(body)-n if tail else len(body)].tofile(dest)
+    if tail:
+        (body[-n:] * gain[::-1]).tofile(dest)
+
+
+def breath_plan(path, spans, rate):
+    data = json.loads(Path(path).read_text(encoding='utf8'))
+    if (not isinstance(data,dict) or data.get('version') != 1 or data.get('sample_rate') != rate
+            or data.get('reduction_db') != 20 or data.get('ramp_ms') != 10
+            or not isinstance(data.get('intervals'),list)):
+        raise ValueError("Invalid breath reduction settings or master sample rate")
+    i = previous = 0
+    intervals = []
+    for item in data['intervals']:
+        if not isinstance(item,dict):
+            raise ValueError("Invalid breath reduction entry")
+        a,b = item.get('start'),item.get('end')
+        if type(a)!=int or type(b)!=int or a<previous or not 2*round(rate/100)<b-a<=rate:
+            raise ValueError("Invalid or overlapping breath reduction ranges")
+        while i<len(spans) and spans[i].end<=a:
+            i+=1
+        tail = spans[i+1].fade if i+1<len(spans) else 0
+        if i==len(spans) or a<spans[i].start+spans[i].fade or b>spans[i].end-tail:
+            raise ValueError("Breath reduction outside retained audio or inside a blend")
+        intervals.append((a,b))
+        previous = b
+    return intervals
+
+
+def reduce_breaths(src, intervals, shift, rate):
+    """Apply -20 dB on a private decoded buffer. Ramp inside each interval."""
+    import numpy as np
+    n = round(rate/100)
+    down = (.55+.45*np.cos(np.linspace(0,np.pi,n))).astype('<f4')[:,None]
+    for a,b in intervals:
+        chunk = src[a+shift:b+shift]
+        chunk[:n] *= down
+        chunk[n:-n] *= .1
+        chunk[-n:] *= down[::-1]
+
+
+def assemble(folder, audio, stream, spans, shift, overlays, microfade_samples=0, breaths=()):
     import numpy as np
     raw = folder/'source.f32'
     subprocess.run(ff('-i',audio,'-map','0:a:0','-f','f32le',raw),check=True)
@@ -273,16 +373,27 @@ def assemble(folder, audio, stream, spans, shift, overlays):
     rate = int(stream['sample_rate'])
     mixed = folder/'master.f32'
     with raw.open('rb') as f, mixed.open('xb') as dest:
-        src = np.memmap(f, dtype='<f4', mode='r').reshape(-1,channels)
+        src = np.memmap(f, dtype='<f4', mode='c' if breaths else 'r').reshape(-1,channels)
         if spans[-1].end+shift > len(src):
             raise ValueError("Decoded master is shorter than planned")
+        if breaths:
+            reduce_breaths(src, breaths, shift, rate)
         for i, s in enumerate(spans):
             a,b = s.start+shift,s.end+shift
-            if s.fade:
+            if s.pad:
+                prev = spans[i-1].end+shift
+                count=s.pad+s.fade
+                room=(src[s.room+shift:s.room+shift+count] if s.room is not None
+                      else np.zeros((count,channels),dtype='<f4'))
+                if len(room)!=count:
+                    raise ValueError("Pacing room tone outside master audio")
+                paced_blend(src[prev-s.fade:prev],src[a:a+s.fade],room,rate).tofile(dest)
+            elif s.fade:
                 prev = spans[i-1].end+shift
                 blend(src[prev-s.fade:prev],src[a:a+s.fade]).tofile(dest)
             tail = spans[i+1].fade if i+1<len(spans) else 0
-            src[a+s.fade:b-tail].tofile(dest)
+            write_body(dest, src[a+s.fade:b-tail], i > 0 and not s.fade,
+                       i+1 < len(spans) and not tail, microfade_samples)
         del src
     if mixed.stat().st_size != spans[-1].stop*channels*4:
         raise ValueError("Incorrect master sample count")
@@ -301,11 +412,30 @@ def assemble(folder, audio, stream, spans, shift, overlays):
     return args
 
 
-def send_shot(pipe, shot, stream, path, size):
-    """Seek just before the first required picture and select on the output clock."""
+def decoder_runs(shots, reuse):
+    """Share decoding only. Each retained shot keeps its own source limits."""
+    run = []
+    for shot in shots:
+        if run:
+            prev = run[-1]
+            # Source offsets are measured against the same output clock.
+            # Their difference includes the skipped interval and any blend.
+            if not (reuse and prev.camera == shot.camera and prev.stop == shot.first
+                    and not prev.times and not shot.times and prev.high < shot.low
+                    and 0 <= shot.source - prev.source <= Q(1, 2)):
+                yield run
+                run = []
+        run.append(shot)
+    if run:
+        yield run
+
+
+def send_run(pipe, run, stream, path, size):
+    """Seek once and emit only the requested indices of each shot."""
     fps = Q(stream['r_frame_rate'])
 
-    def index(n):
+    def index(shot, n):
+        n=max(shot.first+shot.head_hold,min(n,shot.stop-1-shot.tail_hold))
         target = shot.source+n/FPS
         if shot.times:
             i = min(shot.high, bisect_left(shot.times, target))
@@ -314,24 +444,28 @@ def send_shot(pipe, shot, stream, path, size):
             return i
         return max(shot.low, min(shot.high, nearest(target*fps)))
 
-    first = index(shot.first)
-    last = index(shot.stop-1)
-    seek = max(0, float(shot.times[first])-1e-6 if shot.times else float((first-Q(1,4))/fps))
+    first = index(run[0], run[0].first)
+    last = index(run[-1], run[-1].stop-1)
+    seek = max(0, float(run[0].times[first])-1e-6 if run[0].times else float((first-Q(1,4))/fps))
     width,height = size
+    pixel_format = 'yuv444p' if width%2 or height%2 else 'yuv420p'
+    fit = (f'scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease,'
+           f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1')
     cmd = ff('-ss',f'{seek:.12f}','-i',path,'-map','0:v:0','-frames:v',last-first+1,
-             '-vf',f'scale={width}:{height}:flags=lanczos','-pix_fmt','yuv420p',
+             '-vf',fit,'-pix_fmt',pixel_format,
              '-fps_mode','passthrough','-f','rawvideo','pipe:1')
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as decoder:
         cursor = first-1
-        count = width*height*3//2
-        for n in range(shot.first,shot.stop):
-            goal = index(n)
-            while cursor < goal:
-                data = decoder.stdout.read(count)
-                if len(data)!=count:
-                    raise ValueError(f"Missing frame {goal} from {path}")
-                cursor += 1
-            pipe.write(data)
+        count = width*height*3//(2 if pixel_format=='yuv420p' else 1)
+        for shot in run:
+            for n in range(shot.first,shot.stop):
+                goal = index(shot, n)
+                while cursor < goal:
+                    data = decoder.stdout.read(count)
+                    if len(data)!=count:
+                        raise ValueError(f"Missing frame {goal} from {path}")
+                    cursor += 1
+                pipe.write(data)
         if decoder.wait():
             raise ValueError(f"Failed decoding {path}")
 
@@ -385,13 +519,42 @@ def render_editor(commands, output, dry_run):
         rate = int(stream['sample_rate'])
         shift = nearest(Q(str(offset))*rate)
         spans, overlays = bind(commands,key,read_rows(config),rate)
+        if config.get('editor_pacing'):
+            if overlays or embedded:
+                raise ValueError("Pacing requires the external master without overlays")
+            apply_pacing(spans,rate,config['editor_pacing'])
+        breaths = ()
+        if 'editor_breath_file' in config:
+            breaths = breath_plan(config['editor_breath_file'],spans,rate)
+            print(f"Breath reduction: {len(breaths)} at 20 dB")
+        micro_ms = config.get('editor_microfade_ms', 0)
+        if micro_ms not in (0, 3):
+            raise ValueError("editor_microfade_ms must be 0 or 3")
+        micro_samples = nearest(Q(rate * micro_ms, 1000))
+        if micro_ms:
+            count = sum(s.fade == 0 for s in spans[1:])
+            print(f"Microfades: {count} joins at 3 ms")
         for s in spans:
             if s.start+shift < 0 or s.end+shift > nearest(duration(stream)*rate):
                 fail(s.before or s.after or s.pieces[0].cmd, "Outside master audio bounds")
         shots, streams = pictures(spans,rate,config)
+        size = config.get('editor_output_size')
+        if size is None:
+            size = max((s['width'],s['height']) for s in streams.values())
+        elif not (isinstance(size,list) and len(size)==2 and
+                  all(type(n) is int and 0<n<=16384 for n in size)):
+            raise ValueError("Invalid editor output dimensions")
+        print(f"Picture size: {size[0]}x{size[1]}")
+        reuse = config.get('editor_reuse_decoder', True)
+        if not isinstance(reuse, bool):
+            raise ValueError("editor_reuse_decoder must be true or false")
+        runs = list(decoder_runs(shots, reuse))
+        print(f"Video decoders: {len(runs)} for {len(shots)} shots")
         if embedded:
             verify_embedded(config, streams, ref, spans, rate)
         samples = spans[-1].stop
+        delivered = nearest(Q(samples * DELIVERY_RATE, rate))
+        print(f"Delivery audio: {delivered} samples at {DELIVERY_RATE} Hz")
         print(f"TOTAL DURATION: {samples/rate:.9f}s")
         print(f"Audio samples: {samples}; picture frames: {shots[-1].stop}")
         print("Seams:", [s.frame for s in spans[1:]])
@@ -404,24 +567,28 @@ def render_editor(commands, output, dry_run):
         dest.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
             folder = Path(tmp)
-            args = assemble(folder,audio,stream,spans,shift,overlays)
-            size = max((s['width'],s['height']) for s in streams.values())
+            args = assemble(folder,audio,stream,spans,shift,overlays,micro_samples,breaths)
+            # Resample the complete mix once, after all source-clock edits.
+            if rate != DELIVERY_RATE:
+                args += ['-af',f'aresample={DELIVERY_RATE},apad=whole_len={delivered},atrim=end_sample={delivered}']
             staged = folder/'result.mp4'
-            cmd = ff('-f','rawvideo','-pix_fmt','yuv420p','-s',f'{size[0]}x{size[1]}',
+            pixel_format = 'yuv444p' if size[0]%2 or size[1]%2 else 'yuv420p'
+            cmd = ff('-f','rawvideo','-pix_fmt',pixel_format,'-s',f'{size[0]}x{size[1]}',
                      '-framerate',FPS,'-i','pipe:0',*args,'-map','0:v','-map','1:a',
                      '-c:v','libx264','-preset','veryfast','-crf',17,'-c:a','aac',
-                     '-b:a','256k','-movie_timescale',rate,'-movflags','+faststart',staged)
+                     '-ar',DELIVERY_RATE,'-b:a','256k','-movie_timescale',DELIVERY_RATE,'-movflags','+faststart',staged)
             with subprocess.Popen(cmd,stdin=subprocess.PIPE) as encoder:
                 with encoder.stdin:
-                    for shot in shots:
-                        send_shot(encoder.stdin,shot,streams[shot.camera],
-                                  config['video_files'][shot.camera]['file'],size)
+                    for run in runs:
+                        camera = run[0].camera
+                        send_run(encoder.stdin,run,streams[camera],
+                                 config['video_files'][camera]['file'],size)
                 if encoder.wait():
                     raise ValueError("Encoding failed")
             sound = probe(staged,'a')
             picture = probe(staged,'v')
             if (int(picture['nb_frames']) != shots[-1].stop or Q(picture['avg_frame_rate']) != FPS
-                    or int(sound['sample_rate']) != rate or abs(duration(sound)*rate-samples)>1):
+                    or int(sound['sample_rate']) != DELIVERY_RATE or abs(duration(sound)*DELIVERY_RATE-delivered)>1):
                 raise ValueError("Output failed frame or audio timing verification")
             staged.rename(dest)
     except (OSError,subprocess.CalledProcessError,KeyError,IndexError,ZeroDivisionError,TypeError,OverflowError) as exc:
