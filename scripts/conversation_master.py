@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import math
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -182,7 +183,7 @@ def analyze(a, b):
     return plan
 
 
-def automix_gains(pair, limit):
+def automix_gains(pair, limit, *, separate=False):
     """10 ms envelopes, speech-band evidence for brief independent replies."""
     n = pair.shape[1]
     frames = np.pad(pair, ((0, 0), (0, -n % FRAME))).reshape(2, -1, FRAME)
@@ -213,17 +214,36 @@ def automix_gains(pair, limit):
         goal = held[:, i]
         env = env + np.where(goal > env, attack, release) * (goal-env)
         held[:, i] = env
-    return held
+    if not separate:
+        return held
+    # Transcription only. A quiet microphone alone is insufficient evidence
+    # of spill. Require similar spectral shape and sustained dominance.
+    shape = bands / np.maximum(bands.sum(axis=0), 1e-20)
+    similarity = np.sqrt(shape[:, 0]*shape[:, 1]).sum(axis=0)
+    other = energy[::-1]
+    spill = (other > 10*energy) & (other > 1e-6) & (similarity > .91) & ~independent
+    certain = spill & (other > 16*energy) & (similarity > .97)
+    gain = np.where(certain, 0., np.where(spill, .016, 1.))
+    # Keep 80 ms around independent activity and soften transitions.
+    gain = maximum_filter1d(gain, 17, axis=1, mode='nearest')
+    return held, uniform_filter1d(gain, 5, axis=1, mode='nearest').clip(0,1)
 
 
-def mixed(a, b, plan, start, end, limit):
+def mixed(a, b, plan, start, end, limit, *, channels=None):
     # Context on either side lets each block reach the same envelope at a join.
     left = max(0, start - 4*SR) // FRAME * FRAME
     right = min(length(a, b, plan), end+SR//4)
     pair = np.array(aligned(a, b, plan, left, right))
     pair *= np.power(10., np.asarray(plan['gain_db'])[:, None]/20)
+    if limit or channels is not None:
+        levels = automix_gains(pair, limit, separate=channels is not None)
+        if channels is not None:
+            levels, isolation = levels
+            pos = np.arange(start-left,end-left)
+            centers = (np.arange(isolation.shape[1])+.5)*FRAME
+            channels(np.array([x[start-left:end-left]*np.interp(pos,centers,g)
+                               for x,g in zip(pair,isolation)], dtype='f'))
     if limit:
-        levels = automix_gains(pair, limit)
         centers = np.arange(levels.shape[1])*FRAME + FRAME/2
         samples = np.arange(pair.shape[1])
         for track, envelope in zip(pair, levels):
@@ -236,14 +256,40 @@ def write24(stream, samples):
     stream.writeframesraw(packed.view('u1').reshape(-1, 4)[:, :3].tobytes())
 
 
-def render(a, b, plan, limit, dest, folder):
+@contextmanager
+def transcription_writer(path, frames, count, check=lambda: None):
+    """Collect channel-first float blocks and publish interleaved PCM at a common gain."""
+    if not 2 <= count <= 4 or frames <= 0 or frames*count*2+36 > 0xffffffff:
+        raise ValueError('Invalid channel count or duration exceeds 4 GB transcription WAV limit.')
+    peak = 1.
+    with tempfile.TemporaryFile(dir=path.parent) as scratch:
+        def accept(block):
+            nonlocal peak
+            check()
+            if block.ndim != 2 or len(block) != count or not np.isfinite(block).all():
+                raise ValueError('Invalid transcription samples.')
+            peak = max(peak, float(np.abs(block).max()))
+            np.ascontiguousarray(block.T, dtype='<f4').tofile(scratch)
+        yield accept
+        if scratch.tell() != frames*count*4:
+            raise ValueError('Transcription and master lengths differ.')
+        scratch.seek(0)
+        with path.open('xb') as raw, wave.open(raw,'wb') as output:
+            output.setparams((count,2,SR,frames,'NONE',''))
+            for i in range(0,frames,BLOCK):
+                check()
+                x = np.fromfile(scratch,'<f4',count*min(BLOCK,frames-i))
+                output.writeframesraw(np.rint(x*(32767/peak)).astype('<i2').tobytes())
+
+
+def render(a, b, plan, limit, dest, folder, *, channels=None):
     n = length(a, b, plan)
     if not 0 <= limit <= 30 or n*3+36 > 0xffffffff:
         raise ValueError('Expected 0–30 dB attenuation and a master under the WAV 4 GB limit.')
     peak = 0.
     with tempfile.TemporaryFile(dir=folder) as scratch:
         for i in range(0, n, BLOCK):
-            chunk = mixed(a, b, plan, i, min(i+BLOCK, n), limit)
+            chunk = mixed(a, b, plan, i, min(i+BLOCK, n), limit, channels=channels)
             peak = max(peak, float(np.max(abs(chunk))))
             chunk.tofile(scratch)
         if not math.isfinite(peak) or peak < 1e-7:
@@ -259,9 +305,12 @@ def render(a, b, plan, limit, dest, folder):
                 peak_dbfs=-1.5, sample_rate=SR, bits=24)
 
 
-def combine(first, second, limit):
+def combine(first, second, limit, *, multichannel=False):
     dest = _default_combined_output_path(first)
     report = _default_json_report_path(dest, first)
+    companion = dest.with_name(dest.stem + ' Multichannel.wav')
+    if multichannel and companion.exists():
+        raise FileExistsError(f'Move or rename the existing transcription file first: {companion}')
     if dest.resolve() in (first.resolve(), second.resolve()):
         raise ValueError('Combined WAV would replace a microphone source.')
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
@@ -271,12 +320,36 @@ def combine(first, second, limit):
         staged = folder / dest.name
         with source(first, folder/'a') as a, source(second, folder/'b') as b:
             plan = analyze(a, b)
-            render(a, b, plan, limit, staged, folder)
+            if multichannel:
+                with transcription_writer(folder/companion.name, length(a,b,plan), 2) as write:
+                    render(a, b, plan, limit, staged, folder, channels=write)
+                plan.update(multichannel=companion.name, channel_files=[first.name,second.name])
+            else:
+                render(a, b, plan, limit, staged, folder)
         report.parent.mkdir(exist_ok=True, parents=True)
         temp = folder / report.name
         temp.write_text(json.dumps(plan, indent=2), encoding='utf8')
-        temp.replace(report)
-        staged.replace(dest)
+        if multichannel:
+            try:
+                companion.hardlink_to(folder/companion.name)
+            except FileExistsError:
+                raise
+            except OSError:
+                with companion.open('xb') as output:
+                    try:
+                        with (folder/companion.name).open('rb') as src:
+                            shutil.copyfileobj(src,output)
+                    except BaseException:
+                        output.close()
+                        companion.unlink()
+                        raise
+        try:
+            temp.replace(report)
+            staged.replace(dest)
+        except BaseException:
+            if multichannel:
+                companion.unlink()
+            raise
     return plan
 
 
@@ -284,9 +357,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('first', type=Path)
     parser.add_argument('second', type=Path)
+    parser.add_argument('--multichannel', action='store_true',
+                        help='Also create isolated channels for transcription in argument order.')
     parser.add_argument('--automix-db', type=float, default=FAST_PRESET_DB,
                         help='24 selects Sample E (default), 0 disables mixing automation. '
                              'Other limits use the original curve.')
     args = parser.parse_args()
-    result = combine(args.first, args.second, args.automix_db)
+    result = combine(args.first, args.second, args.automix_db, multichannel=args.multichannel)
     print(json.dumps({k: v for k, v in result.items() if k != 'measurements'}))

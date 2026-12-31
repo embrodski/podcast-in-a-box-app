@@ -471,6 +471,10 @@ def run_conversation_sync(wav1: Path, wav2: Path) -> Path:
     if not script.is_file():
         raise FileNotFoundError(f"Missing sync script: {script}")
     cmd = [sys.executable, str(script), str(wav1), str(wav2)]
+    if os.environ.get("PIAB_MULTICHANNEL", "").strip().lower() in ("true","1","yes"):
+        if legacy:
+            raise ValueError("Multichannel output requires the current conversation mixer.")
+        cmd.append("--multichannel")
     if mode and not legacy:
         cmd.extend(["--automix-db", mode])
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
