@@ -328,7 +328,6 @@ def combine(first, second, limit, *, multichannel=False):
                 render(a, b, plan, limit, staged, folder)
         report.parent.mkdir(exist_ok=True, parents=True)
         temp = folder / report.name
-        temp.write_text(json.dumps(plan, indent=2), encoding='utf8')
         if multichannel:
             try:
                 companion.hardlink_to(folder/companion.name)
@@ -344,6 +343,12 @@ def combine(first, second, limit, *, multichannel=False):
                         companion.unlink()
                         raise
         try:
+            if multichannel:
+                # The editor verifies the pair before syncing or uploading.
+                # Stat the published companion in case hard links were unavailable.
+                plan.update(master=dest.name,source_versions={
+                    p.name:[p.stat().st_size,p.stat().st_mtime_ns] for p in (staged,companion)})
+            temp.write_text(json.dumps(plan, indent=2), encoding='utf8')
             temp.replace(report)
             staged.replace(dest)
         except BaseException:

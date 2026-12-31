@@ -6,6 +6,8 @@ Run `python scripts/conversation_master.py "Host mic.wav" "Guest mic.wav" --mult
 
 The extra **Combined Audio Multichannel.wav** has the mono master's length and 48 kHz clock, with 16-bit PCM channels in input order. The sync report lists channel_files starting at index zero. Use this file only for transcription, with independent channel processing enabled. Keep the 24-bit mono master for editing and delivery. No files are uploaded. Move existing companion files aside before rerunning.
 
+Keep the matching sync report in Temp and preserve both WAV modification times when copying the episode. Audio Text Editor uses the master filename, file sizes and timestamps in the report to verify the pair. Select the mono master in Transcribe or Prepare video.
+
 The mixer estimates spill from sustained level dominance and similar spectral energy. It preserves uncertain overlaps and a margin around independent speech, attenuates probable spill and gates the highest-confidence spill. This heuristic can miss bleed or suppress quiet replies. Keep the original microphones. Budget about 691 MB per hour for two channels plus temporary disk space. The PCM WAV limit is 4 GB.
 
 Standalone app leg of **Podcast in a Box (PIAB)** — built from the Cursor/agent pipeline in the parent project.

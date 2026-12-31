@@ -122,6 +122,10 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(original,out.read_bytes())
             report = json.loads(next((Path(root)/'Temp').glob('*.json')).read_text())
             self.assertEqual(report['channel_files'],[a.name,b.name])
+            self.assertEqual(report['master'],out.name)
+            for path in (out,raw/report['multichannel']):
+                self.assertEqual(report['source_versions'][path.name],
+                                 [path.stat().st_size,path.stat().st_mtime_ns])
             rate, split = wavfile.read(raw/report['multichannel'])
             self.assertEqual((rate,split.shape),(m.SR,(len(x)+9600,2)))
             np.testing.assert_array_equal(split[:,0],split[:,1])
